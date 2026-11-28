@@ -38,12 +38,14 @@ test('Student exam lifecycle: login, auto-save PG, no key/score leak, lock on vi
   });
   assert.equal(ansRes.status, 200);
 
-  // 4. Pelanggaran keluar aplikasi -> mengunci sesi & menolak pengiriman jawaban baru
+  // 4. Keluar aplikasi hanya dicatat (tidak mengunci). Sesi yang terkunci (data lama) menolak jawaban baru
   await fetch(`${base}/api/ujian/violation`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId: loginRes.sessionId, reason: 'Keluar aplikasi / pindah layar' })
   });
+  assert.equal(db.prepare('SELECT status FROM exam_sessions WHERE id = ?').get(loginRes.sessionId).status, 'WORKING');
+  db.prepare("UPDATE exam_sessions SET status = 'LOCKED', need_token_reverify = 1 WHERE id = ?").run(loginRes.sessionId);
   const blockedAns = await fetch(`${base}/api/ujian/answer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

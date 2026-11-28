@@ -70,6 +70,9 @@
       .ui-v2 .board-card .qr-frame { justify-self: start; }
       .ui-v2 .student-actions { width: 100%; }
     }
+    .ui-v2 .exit-log { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+    .ui-v2 .exit-log-title { font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+    .ui-v2 .exit-log-list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.7; max-height: 180px; overflow-y: auto; }
   </style>
 </head>
 <body class="ui-v2">
@@ -393,6 +396,15 @@
           `).join('')}
         </div>
       `;
+      const logs = data.exitLogs || [];
+      const jam = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/:/g, '.');
+      document.getElementById('pwBody').insertAdjacentHTML('beforeend', `
+        <div class="exit-log">
+          <div class="exit-log-title">Catatan keluar aplikasi <span class="badge ${logs.length ? 'badge-locked' : 'badge-neutral'}">${logs.length}×</span></div>
+          ${logs.length ? `<ol class="exit-log-list">${logs.map(l => `
+            <li><span class="mono">${esc(jam(l.occurred_at))}</span> · ${l.question_number ? `soal ${l.question_number}${l.question_type === 'ESAI' ? ' <b>(esai)</b>' : ''}` : 'soal tidak diketahui'} · <span class="text-muted">${esc(l.reason || '')}</span></li>`).join('')}</ol>`
+            : '<div class="text-muted" style="font-size:13px;">Siswa belum pernah keluar dari aplikasi.</div>'}
+        </div>`);
       document.getElementById('pengawasWorkModal').style.display = 'flex';
     }
 

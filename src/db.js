@@ -151,6 +151,29 @@ function initDb(dbPath = DEFAULT_DB_PATH) {
       UNIQUE(session_id, question_id)
     );
 
+    -- Catatan setiap kali siswa keluar dari aplikasi ujian (tidak mengunci ujian)
+    CREATE TABLE IF NOT EXISTS exam_exit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL,
+      occurred_at TEXT NOT NULL,
+      reason TEXT,
+      question_number INTEGER,
+      question_type TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_exit_logs_session ON exam_exit_logs(session_id);
+
+    -- Chat siswa (biasanya saat terkunci) dengan operator. sender: STUDENT | OPERATOR | SYSTEM
+    CREATE TABLE IF NOT EXISTS exam_chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL,
+      sender TEXT NOT NULL,
+      sender_name TEXT,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      read_by_staff INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_session ON exam_chat_messages(session_id);
+
     CREATE TABLE IF NOT EXISTS room_reports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       exam_id INTEGER NOT NULL,
@@ -187,7 +210,9 @@ function initDb(dbPath = DEFAULT_DB_PATH) {
     "ALTER TABLE students ADD COLUMN elective_subjects TEXT",
     "ALTER TABLE exams ADD COLUMN is_elective INTEGER NOT NULL DEFAULT 0",
     // Gambar opsi PG per huruf, JSON {"A": "data:image/...", ...}
-    "ALTER TABLE questions ADD COLUMN option_images TEXT"
+    "ALTER TABLE questions ADD COLUMN option_images TEXT",
+    // Terkunci karena keluar aplikasi 3 kali: hanya operator/pengawas yang boleh membuka
+    "ALTER TABLE exam_sessions ADD COLUMN exit_locked INTEGER NOT NULL DEFAULT 0"
   ];
   for (const sql of safeAlter) {
     try { db.exec(sql); } catch {}

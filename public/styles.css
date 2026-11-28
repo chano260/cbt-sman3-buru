@@ -2118,3 +2118,19 @@ tr:last-child td {
 
 /* Gambar opsi jawaban PG (mis. tabel persamaan akuntansi) */
 .opt-img { display: block; max-width: 100%; max-height: 260px; height: auto; margin-top: 6px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; }
+
+
+/* Popup terkunci (keluar 3 kali) dengan chat operator */
+.lock-chat-card { max-width: 440px; width: calc(100% - 32px); text-align: center; }
+.lock-chat-list { text-align: left; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.lock-msg { max-width: 85%; padding: 7px 10px; border-radius: 10px; font-size: 13px; line-height: 1.45; }
+.lock-msg-student { align-self: flex-end; background: #dcfce7; color: #14532d; }
+.lock-msg-operator { align-self: flex-start; background: #fff; border: 1px solid #e2e8f0; color: #0f172a; }
+.lock-msg-system { align-self: center; max-width: 100%; background: transparent; color: #64748b; font-size: 12px; text-align: center; }
+.lock-msg-who { font-size: 11px; font-weight: 700; margin-bottom: 2px; }
+.lock-msg-time { font-size: 10px; opacity: 0.65; margin-top: 2px; text-align: right; }
+.lock-msg-system .lock-msg-time { text-align: center; }
+.lock-msg-body { overflow-wrap: anywhere; }
+.lock-chat-form { display: flex; gap: 8px; margin-top: 10px; }
+.lock-chat-input { flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; font-size: 14px; font-family: inherit; }
+.lock-chat-send { width: auto !important; padding: 10px 16px !important; margin: 0 !important; }

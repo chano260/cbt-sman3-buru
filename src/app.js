@@ -1445,6 +1445,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM answers WHERE session_id IN (SELECT id FROM exam_sessions WHERE exam_id = ?)').run(examId);
+      db.prepare('DELETE FROM exam_exit_logs WHERE session_id IN (SELECT id FROM exam_sessions WHERE exam_id = ?)').run(examId);
       db.prepare('DELETE FROM exam_sessions WHERE exam_id = ?').run(examId);
       db.prepare('DELETE FROM questions WHERE exam_id = ?').run(examId);
       db.prepare('DELETE FROM room_reports WHERE exam_id = ?').run(examId);
@@ -1561,6 +1562,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM answers').run();
+      db.prepare('DELETE FROM exam_exit_logs').run();
       const sessions = db.prepare('DELETE FROM exam_sessions').run().changes;
       const students = db.prepare('DELETE FROM students').run().changes;
       return { sessions, students };
@@ -1598,6 +1600,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       for (const s of sessions) {
         db.prepare('DELETE FROM answers WHERE session_id = ?').run(s.id);
       }
+      db.prepare('DELETE FROM exam_exit_logs WHERE session_id IN (SELECT id FROM exam_sessions WHERE student_id = ?)').run(studentId);
       db.prepare('DELETE FROM exam_sessions WHERE student_id = ?').run(studentId);
       resetDone = true;
     }
@@ -1958,6 +1961,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM answers WHERE session_id IN (SELECT id FROM exam_sessions WHERE exam_id = ?)').run(examId);
+      db.prepare('DELETE FROM exam_exit_logs WHERE session_id IN (SELECT id FROM exam_sessions WHERE exam_id = ?)').run(examId);
       db.prepare('DELETE FROM exam_sessions WHERE exam_id = ?').run(examId);
       db.prepare('DELETE FROM questions WHERE exam_id = ?').run(examId);
       db.prepare('DELETE FROM room_reports WHERE exam_id = ?').run(examId);
@@ -2348,10 +2352,12 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     });
 
     const { session_token: _st, ...safeSession } = session;
+    const exitLogs = db.prepare('SELECT occurred_at, reason, question_number, question_type FROM exam_exit_logs WHERE session_id = ? ORDER BY id ASC').all(session.id);
     res.json({
       student,
       session: safeSession,
-      workDetail
+      workDetail,
+      exitLogs
     });
   });
 
@@ -2359,7 +2365,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     const sessionId = Number(req.params.sessionId);
     if (!loadSessionForStaff(req, res)) return;
     // Saat dibuka kuncinya oleh pengawas, siswa berstatus WORKING tetapi wajib memasukkan Token 15-menit terbaru (need_token_reverify = 1)
-    db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 1 WHERE id = ?").run(sessionId);
+    db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 1, exit_locked = 0 WHERE id = ?").run(sessionId);
+    db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+      VALUES (?, 'SYSTEM', 'Sistem', ?, ?, 1)`).run(sessionId, `Kunci dibuka oleh ${req.staffUser.role === 'operator' ? 'operator' : 'pengawas'}. Masukkan token terbaru untuk melanjutkan.`, new Date().toISOString());
     res.json({ ok: true, sessionId, status: 'WORKING', need_token_reverify: 1 });
   });
 
@@ -2561,6 +2569,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   app.post('/api/ujian/self-resume', requireStudentSession, (req, res) => {
     const session = req.examSession;
     if (session.status === 'FINISHED') return res.json({ status: 'FINISHED' });
+    if (session.exit_locked) {
+      return res.status(403).json({ error: 'Ujian terkunci karena keluar aplikasi 3 kali. Kirim pesan ke operator lewat chat, atau minta pengawas membuka kunci.', status: 'LOCKED' });
+    }
 
     db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 0, last_activity_at = ? WHERE id = ?").run(new Date().toISOString(), session.id);
     res.json({ status: 'WORKING', need_token_reverify: 0 });
@@ -2753,6 +2764,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         current_question_number: session.current_question_number || 1,
         violation_count: session.violation_count,
         last_violation_reason: session.last_violation_reason,
+        exit_locked: session.exit_locked || 0,
         started_at: session.started_at,
         finished_at: session.finished_at,
         remaining_seconds: remainingSeconds
@@ -2855,20 +2867,138 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json({ saved: true, questionId: Number(questionId), chosenOption: validOption });
   });
 
+  // Siswa keluar dari aplikasi ujian: dicatat (jam, soal yang sedang dibuka, alasan) dan dihitung.
+  // Keluar ke-1 & ke-2 hanya peringatan; keluar ke-3 (dan setiap keluar sesudah kunci dibuka) mengunci
+  // ujian. Kunci ini hanya dibuka operator (lewat chat) atau pengawas. Satu kali keluar sering memicu
+  // dua laporan (blur + pindah tab), jadi laporan dalam 3 detik dari catatan terakhir dihitung sekali.
+  const EXIT_DEDUPE_MS = 3000;
+  const EXIT_LOCK_LIMIT = 3;
   app.post('/api/ujian/violation', requireStudentSession, (req, res) => {
-    const { reason } = req.body || {};
+    const { reason, questionId } = req.body || {};
     const session = req.examSession;
     if (session.status === 'FINISHED') return res.json({ status: 'FINISHED' });
 
-    const newCount = (session.violation_count || 0) + 1;
-    const violationReason = reason || 'Terdeteksi keluar dari mode kunci Exambro / pindah aplikasi';
-    db.prepare(`
-      UPDATE exam_sessions
-      SET status = 'LOCKED', need_token_reverify = 1, violation_count = ?, last_violation_reason = ?, last_activity_at = ?
-      WHERE id = ?
-    `).run(newCount, violationReason, new Date().toISOString(), session.id);
+    const now = new Date();
+    const last = db.prepare('SELECT occurred_at FROM exam_exit_logs WHERE session_id = ? ORDER BY id DESC LIMIT 1').get(session.id);
+    if (last && now.getTime() - new Date(last.occurred_at).getTime() < EXIT_DEDUPE_MS) {
+      return res.json({
+        status: session.status, violation_count: session.violation_count || 0, exit_locked: session.exit_locked || 0,
+        exits_left: Math.max(0, EXIT_LOCK_LIMIT - (session.violation_count || 0)), recorded: false
+      });
+    }
 
-    res.json({ status: 'LOCKED', violation_count: newCount, reason: violationReason });
+    const question = questionId
+      ? db.prepare('SELECT number, type FROM questions WHERE id = ? AND exam_id = ?').get(Number(questionId), session.exam_id)
+      : null;
+    const newCount = (session.violation_count || 0) + 1;
+    const violationReason = reason || 'Terdeteksi keluar dari aplikasi ujian';
+    const nowIso = now.toISOString();
+    const lockNow = newCount >= EXIT_LOCK_LIMIT && session.status !== 'LOCKED';
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO exam_exit_logs (session_id, occurred_at, reason, question_number, question_type)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(session.id, nowIso, violationReason, question ? question.number : null, question ? question.type : null);
+      db.prepare(`
+        UPDATE exam_sessions SET violation_count = ?, last_violation_reason = ?, last_activity_at = ? WHERE id = ?
+      `).run(newCount, violationReason, nowIso, session.id);
+      if (lockNow) {
+        db.prepare("UPDATE exam_sessions SET status = 'LOCKED', exit_locked = 1 WHERE id = ?").run(session.id);
+        db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+          VALUES (?, 'SYSTEM', 'Sistem', ?, ?, 0)`).run(session.id, `Ujian terkunci: keluar aplikasi ${newCount} kali (terakhir: ${violationReason}).`, nowIso);
+      }
+    })();
+
+    res.json({
+      status: lockNow ? 'LOCKED' : session.status,
+      violation_count: newCount,
+      exit_locked: lockNow ? 1 : (session.exit_locked || 0),
+      exits_left: Math.max(0, EXIT_LOCK_LIMIT - newCount),
+      reason: violationReason,
+      recorded: true
+    });
+  });
+
+  // ------------------------------------------------------------------ chat siswa ↔ operator
+  // Siswa yang terkunci mengirim pesan dari popup kunci; operator membalas dari menu Siswa terkunci.
+  const CHAT_MAX = 500;
+  const chatMessages = (sessionId) => db.prepare(`
+    SELECT id, sender, sender_name, body, created_at FROM exam_chat_messages WHERE session_id = ? ORDER BY id ASC
+  `).all(sessionId);
+  const cleanChatBody = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+
+  app.get('/api/ujian/chat', requireStudentSession, (req, res) => {
+    res.json({ messages: chatMessages(req.examSession.id), exit_locked: req.examSession.exit_locked || 0, status: req.examSession.status });
+  });
+
+  app.post('/api/ujian/chat', requireStudentSession, (req, res) => {
+    const body = cleanChatBody(req.body && req.body.body);
+    if (!body) return res.status(400).json({ error: 'Pesan masih kosong.' });
+    if (body.length > CHAT_MAX) return res.status(400).json({ error: `Pesan terlalu panjang (maksimal ${CHAT_MAX} huruf).` });
+    const student = db.prepare('SELECT full_name FROM students WHERE id = ?').get(req.examSession.student_id);
+    db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+      VALUES (?, 'STUDENT', ?, ?, ?, 0)`).run(req.examSession.id, student ? student.full_name : 'Siswa', body, new Date().toISOString());
+    res.json({ ok: true, messages: chatMessages(req.examSession.id) });
+  });
+
+  // Daftar percakapan: siswa yang sedang terkunci karena keluar 3 kali, atau yang mengirim pesan 12 jam terakhir.
+  // Terkunci dulu, lalu pesan terbaru.
+  app.get('/api/operator/chats', requireStaffAuth(['operator']), (req, res) => {
+    const since = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
+    const rows = db.prepare(`
+      SELECT s.id AS session_id, s.status, s.exit_locked, s.violation_count, s.current_question_number,
+        st.full_name, st.exam_number, st.class_name, st.room,
+        e.subject, e.title,
+        (SELECT body FROM exam_chat_messages m WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+        (SELECT sender FROM exam_chat_messages m WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+        (SELECT created_at FROM exam_chat_messages m WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_at,
+        (SELECT COUNT(*) FROM exam_chat_messages m WHERE m.session_id = s.id AND m.sender = 'STUDENT' AND m.read_by_staff = 0) AS unread
+      FROM exam_sessions s
+      JOIN students st ON st.id = s.student_id
+      JOIN exams e ON e.id = s.exam_id
+      WHERE (s.exit_locked = 1 AND s.status = 'LOCKED')
+         OR EXISTS (SELECT 1 FROM exam_chat_messages m WHERE m.session_id = s.id AND m.sender = 'STUDENT' AND m.created_at >= ?)
+      ORDER BY (s.exit_locked = 1 AND s.status = 'LOCKED') DESC, last_at DESC
+    `).all(since);
+    res.json({
+      chats: rows,
+      unreadTotal: rows.reduce((n, r) => n + Number(r.unread || 0), 0),
+      lockedTotal: rows.filter(r => r.exit_locked && r.status === 'LOCKED').length
+    });
+  });
+
+  app.get('/api/operator/chats/:sessionId', requireStaffAuth(['operator']), (req, res) => {
+    const loaded = loadSessionForStaff(req, res);
+    if (!loaded) return;
+    db.prepare("UPDATE exam_chat_messages SET read_by_staff = 1 WHERE session_id = ? AND read_by_staff = 0").run(loaded.session.id);
+    const exam = db.prepare('SELECT subject, title FROM exams WHERE id = ?').get(loaded.session.exam_id);
+    const exitLogs = db.prepare('SELECT occurred_at, reason, question_number, question_type FROM exam_exit_logs WHERE session_id = ? ORDER BY id ASC').all(loaded.session.id);
+    const { session_token: _t, ...session } = loaded.session;
+    res.json({ session, student: loaded.student, exam, messages: chatMessages(loaded.session.id), exitLogs });
+  });
+
+  app.post('/api/operator/chats/:sessionId', requireStaffAuth(['operator']), (req, res) => {
+    const loaded = loadSessionForStaff(req, res);
+    if (!loaded) return;
+    const body = cleanChatBody(req.body && req.body.body);
+    if (!body) return res.status(400).json({ error: 'Pesan masih kosong.' });
+    if (body.length > CHAT_MAX) return res.status(400).json({ error: `Pesan terlalu panjang (maksimal ${CHAT_MAX} huruf).` });
+    db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+      VALUES (?, 'OPERATOR', ?, ?, ?, 1)`).run(loaded.session.id, req.staffUser.full_name || 'Operator', body, new Date().toISOString());
+    res.json({ ok: true, messages: chatMessages(loaded.session.id) });
+  });
+
+  // Operator membuka kunci dari chat: siswa langsung lanjut tanpa token (operator sudah memeriksa lewat chat).
+  // Hitungan keluar tidak diulang, jadi keluar berikutnya langsung mengunci lagi.
+  app.post('/api/operator/chats/:sessionId/unlock', requireStaffAuth(['operator']), (req, res) => {
+    const loaded = loadSessionForStaff(req, res);
+    if (!loaded) return;
+    if (loaded.session.status === 'FINISHED') return res.status(409).json({ error: 'Ujian siswa ini sudah selesai.' });
+    const nowIso = new Date().toISOString();
+    db.prepare("UPDATE exam_sessions SET status = 'WORKING', exit_locked = 0, need_token_reverify = 0, last_activity_at = ? WHERE id = ?").run(nowIso, loaded.session.id);
+    db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+      VALUES (?, 'SYSTEM', 'Sistem', 'Kunci dibuka oleh operator. Silakan lanjutkan ujian. Keluar aplikasi sekali lagi akan langsung mengunci.', ?, 1)`).run(loaded.session.id, nowIso);
+    res.json({ ok: true, status: 'WORKING' });
   });
 
   // Keluar aplikasi oleh pengawas (password benar di aplikasi): dicatat, bukan pelanggaran

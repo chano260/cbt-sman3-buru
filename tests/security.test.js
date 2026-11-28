@@ -94,6 +94,8 @@ test('P0-4: lanjut-sendiri setelah terkunci hanya bisa oleh pemilik sesi; pelang
   const h = { 'X-Session-Token': s.sessionToken };
 
   assert.equal((await ctx.post('/api/ujian/violation', { sessionId: s.sessionId, reason: 'pindah tab' }, h)).status, 200);
+  // Keluar aplikasi hanya dicatat; sesi terkunci kini hanya data lama, dibuat langsung di sini
+  ctx.db.prepare("UPDATE exam_sessions SET status = 'LOCKED', need_token_reverify = 1 WHERE id = ?").run(s.sessionId);
 
   // Login ulang tidak diam-diam membuka kunci
   const relog = await ctx.post('/api/ujian/login', { exam_number: st.exam_number, password: st.password, token: exam.token });

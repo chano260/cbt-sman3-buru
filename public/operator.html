@@ -54,6 +54,7 @@
   <div class="app-shell">
     <aside class="sidebar">
       <button class="nav-btn active" onclick="switchTab('tab-dashboard', this)" data-short="Pantau"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-dashboard"></use></svg></span><span>Pantauan & token</span></button>
+      <button class="nav-btn" onclick="switchTab('tab-chats', this)" data-short="Terkunci"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-lock"></use></svg><span id="chatNavBadge" class="nav-badge" style="display:none;">0</span></span><span>Siswa terkunci</span></button>
       <button class="nav-btn" onclick="switchTab('tab-print', this)" data-short="Cetak"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-printer"></use></svg></span><span>Cetak dokumen</span></button>
       <button class="nav-btn" onclick="switchTab('tab-students', this)" data-short="Siswa"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-users"></use></svg></span><span>Data siswa & kelas</span></button>
       <button class="nav-btn" onclick="switchTab('tab-exams', this)" data-short="Jadwal"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-calendar"></use></svg></span><span>Jadwal & sesi ujian</span></button>
@@ -212,7 +213,7 @@
             <div class="notice-title">Paket ujian aktif belum berisi soal</div>
             <div>Paket <b id="warnExamSubject">-</b> masih 0 soal, jadi siswa yang login belum bisa mengerjakan.</div>
           </div>
-          <button class="btn btn-sm btn-red" onclick="switchTab('tab-exams', document.querySelectorAll('.nav-btn')[3])">Buka jadwal ujian</button>
+          <button class="btn btn-sm btn-red" onclick="switchTab('tab-exams', document.querySelector(&quot;.nav-btn[onclick*='tab-exams']&quot;))">Buka jadwal ujian</button>
         </div>
 
         <!-- STATISTIK LOGIN PER SESI (DONAT) -->
@@ -267,6 +268,29 @@
       </section>
 
       <!-- TAB 2: PUSAT CETAK DOKUMEN ADMINISTRASI UJIAN -->
+      <!-- SISWA TERKUNCI & CHAT -->
+      <section id="tab-chats" class="tab-pane" style="display:none;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Siswa terkunci & pesan</div>
+              <p class="card-sub">Siswa yang keluar aplikasi 3 kali terkunci dan bisa mengirim pesan dari layar ujiannya. Balas di sini, lalu tekan Buka kunci. Pengawas ruang juga bisa membuka kunci.</p>
+            </div>
+          </div>
+          <div class="chat-layout">
+            <div id="chatList" class="chat-list"></div>
+            <div id="chatThread" class="chat-thread">
+              <div id="chatThreadHead" class="chat-thread-head"><div class="text-muted">Pilih siswa di daftar untuk membuka percakapan.</div></div>
+              <div id="chatMessages" class="chat-messages"></div>
+              <form class="chat-form" onsubmit="event.preventDefault(); sendOperatorChat();">
+                <input id="chatInput" class="input" maxlength="500" autocomplete="off" placeholder="Tulis balasan untuk siswa…">
+                <button class="btn btn-primary" type="submit">Kirim</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="tab-print" class="tab-pane" style="display:none;">
         <div class="card no-print">
           <div class="card-header">
@@ -866,6 +890,9 @@
     </div>
   </div>
 
+  <!-- Popup kecil pesan / siswa terkunci baru -->
+  <div id="chatToasts" class="chat-toasts" aria-live="polite"></div>
+
   <script src="/dialog.js"></script>
   <script src="/math-render.js"></script>
   <script src="/password-gate.js"></script>
@@ -950,6 +977,7 @@
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
       if (tabId === 'tab-print') loadPrintData();
+      if (tabId === 'tab-chats') { renderChatList(); pollChats(); }
       if (tabId === 'tab-dashboard') loadOverview();
       const staffRole = { 'tab-staff-guru': 'guru', 'tab-staff-pengawas': 'pengawas', 'tab-staff-operator': 'operator' }[tabId];
       if (staffRole) placeStaffForms(staffRole);
@@ -3028,6 +3056,165 @@
         container.innerHTML = `<div class="print-cards-grid">${cards}</div>`;
       }
     }
+
+    // ==================== SISWA TERKUNCI & CHAT ====================
+    // Siswa yang keluar aplikasi 3 kali terkunci dan bisa mengirim pesan. Daftar diperbarui tiap 4 detik di
+    // halaman mana pun; kunci baru / pesan baru memunculkan popup kecil dan bunyi.
+    let chatRows = [];
+    let chatSeen = null; // session_id -> tanda terakhir (kunci + pesan terakhir); null = belum pernah dimuat
+    let currentChatId = null;
+    let chatThreadCount = -1;
+    let chatAudio = null;
+
+    const chatJam = (iso) => iso ? new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }).replace(':', '.') : '';
+    const chatIsLocked = (r) => r.status === 'LOCKED';
+
+    async function pollChats() {
+      if (!staffToken) return;
+      try {
+        const res = await fetch('/api/operator/chats', { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        chatRows = data.chats || [];
+        const attention = chatRows.filter(r => (r.exit_locked && chatIsLocked(r)) || Number(r.unread) > 0).length;
+        const badge = document.getElementById('chatNavBadge');
+        badge.textContent = attention;
+        badge.style.display = attention ? '' : 'none';
+
+        const seen = {};
+        for (const r of chatRows) {
+          const mark = `${r.exit_locked && chatIsLocked(r) ? 'L' : ''}|${r.last_sender === 'STUDENT' ? r.last_at : ''}`;
+          seen[r.session_id] = mark;
+          if (chatSeen && chatSeen[r.session_id] !== mark && currentChatId !== r.session_id) {
+            const newLock = r.exit_locked && chatIsLocked(r) && !String(chatSeen[r.session_id] || '').startsWith('L');
+            const newMsg = r.last_sender === 'STUDENT' && Number(r.unread) > 0;
+            if (newLock || newMsg) notifyNewChat(r, newLock);
+          }
+        }
+        chatSeen = seen;
+        if (document.getElementById('tab-chats').style.display !== 'none') renderChatList();
+      } catch (e) {}
+    }
+
+    function chatBeep() {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        chatAudio = chatAudio || new Ctx();
+        if (chatAudio.state !== 'running') chatAudio.resume();
+        [880, 1175].forEach((f, i) => {
+          const t = chatAudio.currentTime + i * 0.18;
+          const o = chatAudio.createOscillator();
+          const g = chatAudio.createGain();
+          o.frequency.setValueAtTime(f, t);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(0.6, t + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+          o.connect(g); g.connect(chatAudio.destination);
+          o.start(t); o.stop(t + 0.32);
+        });
+      } catch (e) {}
+    }
+
+    // Popup kecil di pojok layar, bisa diklik untuk langsung membuka percakapan
+    function notifyNewChat(r, isLock) {
+      chatBeep();
+      const wrap = document.getElementById('chatToasts');
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'chat-toast' + (isLock ? ' is-lock' : '');
+      el.innerHTML = `${cbtIcon(isLock ? 'lock' : 'info')}<span><b>${esc(r.full_name)}</b> · ${esc(r.class_name || '')} · ${esc(r.room || '')}<br>${isLock ? 'Terkunci: keluar aplikasi ' + Number(r.violation_count || 0) + ' kali' : 'Pesan: ' + esc(String(r.last_message || '').slice(0, 80))}</span>`;
+      el.onclick = () => { el.remove(); openChatsTab(r.session_id); };
+      wrap.appendChild(el);
+      setTimeout(() => el.remove(), 12000);
+    }
+
+    function openChatsTab(sessionId) {
+      const btn = [...document.querySelectorAll('.nav-btn')].find(b => (b.getAttribute('onclick') || '').includes("'tab-chats'"));
+      switchTab('tab-chats', btn);
+      if (sessionId) openChatThread(sessionId);
+    }
+
+    function renderChatList() {
+      const box = document.getElementById('chatList');
+      box.innerHTML = chatRows.map(r => `
+        <button type="button" class="chat-row${r.session_id === currentChatId ? ' is-active' : ''}${r.exit_locked && chatIsLocked(r) ? ' is-locked' : ''}" onclick="openChatThread(${r.session_id})">
+          <div class="chat-row-top">
+            <span class="chat-row-name">${esc(r.full_name)}</span>
+            ${Number(r.unread) > 0 ? `<span class="badge badge-locked">${Number(r.unread)}</span>` : ''}
+          </div>
+          <div class="cell-sub">${esc(r.class_name || '')} · ${esc(r.room || '')} · ${esc(r.subject || '')}</div>
+          <div class="cell-sub">${chatIsLocked(r) ? `<span class="text-red">${cbtIcon('lock')}Terkunci</span>` : 'Mengerjakan'} · ${Number(r.violation_count || 0)}× keluar · ${esc(chatJam(r.last_at))}</div>
+          ${r.last_message ? `<div class="chat-row-last">${esc(String(r.last_message).slice(0, 70))}</div>` : ''}
+        </button>`).join('') || '<div class="text-muted chat-empty">Belum ada siswa yang terkunci atau mengirim pesan.</div>';
+    }
+
+    async function openChatThread(sessionId) {
+      if (currentChatId !== sessionId) chatThreadCount = -1;
+      currentChatId = sessionId;
+      try {
+        const res = await fetch(`/api/operator/chats/${sessionId}`, { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        renderChatThread(data);
+        pollChats();
+      } catch (e) {}
+    }
+
+    function renderChatThread(data) {
+      const s = data.session || {};
+      const st = data.student || {};
+      const locked = s.status === 'LOCKED';
+      const head = document.getElementById('chatThreadHead');
+      head.innerHTML = `
+        <div>
+          <div class="card-title">${esc(st.full_name || '')}</div>
+          <div class="cell-sub">${esc(st.exam_number || '')} · ${esc(st.class_name || '')} · ${esc(st.room || '')} · ${esc((data.exam && data.exam.subject) || '')}</div>
+          <div class="cell-sub">${locked ? `<span class="text-red">${cbtIcon('lock')}Terkunci</span>` : (s.status === 'FINISHED' ? 'Selesai' : 'Mengerjakan')} · ${Number(s.violation_count || 0)}× keluar aplikasi${(data.exitLogs || []).length ? ' · terakhir ' + esc(chatJam(data.exitLogs[data.exitLogs.length - 1].occurred_at)) + (data.exitLogs[data.exitLogs.length - 1].question_number ? ' di soal ' + data.exitLogs[data.exitLogs.length - 1].question_number + (data.exitLogs[data.exitLogs.length - 1].question_type === 'ESAI' ? ' (esai)' : '') : '') : ''}</div>
+        </div>
+        ${locked ? `<button class="btn btn-primary" onclick="unlockFromChat(${s.id})">${cbtIcon('unlock')}Buka kunci</button>` : ''}`;
+      const msgs = data.messages || [];
+      const list = document.getElementById('chatMessages');
+      if (msgs.length !== chatThreadCount) {
+        chatThreadCount = msgs.length;
+        list.innerHTML = msgs.map(m => `
+          <div class="chat-msg chat-msg-${m.sender.toLowerCase()}">
+            ${m.sender === 'SYSTEM' ? '' : `<div class="chat-msg-who">${m.sender === 'STUDENT' ? esc(st.full_name || 'Siswa') : esc(m.sender_name || 'Operator')}</div>`}
+            <div>${esc(m.body)}</div>
+            <div class="chat-msg-time">${esc(chatJam(m.created_at))}</div>
+          </div>`).join('') || '<div class="text-muted chat-empty">Belum ada pesan.</div>';
+        list.scrollTop = list.scrollHeight;
+      }
+      document.getElementById('chatThread').classList.add('has-thread');
+    }
+
+    async function sendOperatorChat() {
+      const input = document.getElementById('chatInput');
+      const body = input.value.trim();
+      if (!body || !currentChatId) return;
+      const res = await fetch(`/api/operator/chats/${currentChatId}`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ body })
+      });
+      const data = await res.json();
+      if (!res.ok) return cbtAlert(data.error || 'Pesan gagal dikirim', 'warning');
+      input.value = '';
+      openChatThread(currentChatId);
+    }
+
+    async function unlockFromChat(sessionId) {
+      const res = await fetch(`/api/operator/chats/${sessionId}/unlock`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal membuka kunci', 'warning');
+      openChatThread(sessionId);
+    }
+
+    setInterval(pollChats, 4000);
+    setInterval(() => {
+      if (currentChatId && document.getElementById('tab-chats').style.display !== 'none') openChatThread(currentChatId);
+    }, 3000);
+    pollChats();
 
     loadOverview();
     setInterval(() => {

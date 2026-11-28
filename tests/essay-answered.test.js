@@ -67,7 +67,8 @@ test('Tanda esai hanya untuk soal esai milik sesi, butuh token sesi, dan ditolak
   assert.equal((await ctx.post('/api/ujian/essay-answered', { sessionId: s.sessionId, questionId: pg.id, answered: true }, h)).status, 400);
   assert.equal((await ctx.post('/api/ujian/essay-answered', { sessionId: s.sessionId, questionId: 999999, answered: true }, h)).status, 404);
   assert.equal((await ctx.post('/api/ujian/essay-answered', { sessionId: s.sessionId, questionId: esai[0].id, answered: true })).status, 401);
-  await ctx.post('/api/ujian/violation', { sessionId: s.sessionId, reason: 'uji' }, h);
+  // Keluar aplikasi tidak mengunci; sesi terkunci (data lama) dibuat langsung
+  ctx.db.prepare("UPDATE exam_sessions SET status = 'LOCKED', need_token_reverify = 1 WHERE id = ?").run(s.sessionId);
   assert.equal((await ctx.post('/api/ujian/essay-answered', { sessionId: s.sessionId, questionId: esai[0].id, answered: true }, h)).status, 423);
 });
 

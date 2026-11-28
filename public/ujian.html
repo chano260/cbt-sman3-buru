@@ -434,12 +434,33 @@
       <p style="font-size:13px;color:#475569;margin-bottom:14px;line-height:1.55;" id="lockedReasonText">
         Sistem mendeteksi Anda berpindah aplikasi atau meminimalkan layar ujian.
       </p>
+      <div id="exitLeftText" style="display:none;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;padding:10px 13px;border-radius:9px;font-size:13px;font-weight:600;margin-bottom:10px;line-height:1.5;"></div>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;padding:11px 13px;border-radius:9px;font-size:12px;color:#64748b;margin-bottom:18px;line-height:1.5;">
         Aktivitas ini tercatat secara otomatis pada sistem pengawasan ruang ujian SMA Negeri 3 Buru.
       </div>
       <button class="exambppp-btn-teal" style="background:#059669;" onclick="selfResumeExam()">
         Saya Mengerti, Lanjutkan Ujian
       </button>
+    </div>
+  </div>
+
+  <!-- OVERLAY TERKUNCI KARENA KELUAR 3 KALI: chat dengan operator -->
+  <div id="exitLockOverlay" class="locked-screen" style="display:none;">
+    <div class="locked-modal-card lock-chat-card">
+      <div style="width:48px;height:48px;border-radius:14px;background:#fff1f2;color:#e11d48;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;">
+        <svg class="icon" style="width:24px;height:24px;" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </div>
+      <h1 style="font-size:18px;font-weight:600;color:#0f172a;margin-bottom:6px;">Ujian terkunci</h1>
+      <p style="font-size:13px;color:#475569;margin-bottom:12px;line-height:1.55;">
+        Anda keluar dari aplikasi ujian 3 kali. Jelaskan alasannya kepada operator di bawah ini, atau angkat tangan dan panggil pengawas ruangan.
+        Jawaban Anda tetap tersimpan.
+      </p>
+      <div id="lockChatList" class="lock-chat-list" aria-live="polite"></div>
+      <form class="lock-chat-form" onsubmit="event.preventDefault(); sendLockChat();">
+        <input id="lockChatInput" class="lock-chat-input" maxlength="500" autocomplete="off" placeholder="Tulis pesan untuk operator…">
+        <button type="submit" class="exambppp-btn-teal lock-chat-send">Kirim</button>
+      </form>
+      <div id="lockChatErr" style="display:none;color:#dc2626;font-size:12px;margin-top:6px;"></div>
     </div>
   </div>
 
@@ -865,7 +886,9 @@
       document.getElementById('hdrStudentName').textContent = `${data.student.full_name} (${data.student.class_name})`;
       document.getElementById('hdrExamInfo').textContent = `${data.exam.subject} • NISN ${data.student.nisn || '-'}`;
 
-      if (data.session.status === 'LOCKED') {
+      if (data.session.status === 'LOCKED' && data.session.exit_locked) {
+        showExitLock();
+      } else if (data.session.status === 'LOCKED') {
         showLockedScreen(data.session.last_violation_reason);
       } else if (data.session.need_token_reverify) {
         hideLockedScreen();
@@ -1218,13 +1241,21 @@
         const res = await fetch(`/api/ujian/session/${sessionId}`);
         if (!res.ok) return;
         const data = await res.json();
-        if (data.session.status === 'LOCKED') {
+        if (data.session.status === 'LOCKED' && data.session.exit_locked) {
+          hideLockedScreen();
+          showExitLock();
+        } else if (data.session.status === 'LOCKED') {
           showLockedScreen(data.session.last_violation_reason);
         } else if (data.session.status === 'FINISHED') {
+          hideExitLock();
           showFinishedScreen();
         } else if (data.session.need_token_reverify) {
+          hideExitLock();
           hideLockedScreen();
           document.getElementById('reverifyTokenOverlay').style.display = 'flex';
+        } else {
+          // Kunci dibuka operator dari chat: langsung lanjut
+          hideExitLock();
         }
       } catch (e) {}
     }
@@ -1262,14 +1293,100 @@
       }
     }
 
+    // Keluar aplikasi tidak mengunci ujian: siswa melihat peringatan bahwa aktivitasnya tercatat,
+    // lalu server mencatat jam dan soal yang sedang dibuka (mis. soal esai) untuk pengawas.
     async function reportExamViolation(reason) {
       if (!examActive || !sessionId || window.__cbtExiting) return;
-      showLockedScreen(reason);
-      await fetch('/api/ujian/violation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, reason })
-      }).catch(() => {});
+      showExitNotice(reason);
+      const q = questions[currentIndex];
+      try {
+        const res = await fetch('/api/ujian/violation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, reason, questionId: q ? q.id : null })
+        });
+        const data = await res.json();
+        if (data.status === 'LOCKED' && data.exit_locked) {
+          hideLockedScreen();
+          showExitLock();
+        } else if (typeof data.exits_left === 'number') {
+          const left = document.getElementById('exitLeftText');
+          left.textContent = data.exits_left > 1
+            ? `Peringatan: keluar ${data.exits_left} kali lagi, ujian Anda akan terkunci.`
+            : 'Peringatan terakhir: keluar sekali lagi, ujian Anda langsung terkunci.';
+          left.style.display = 'block';
+        }
+      } catch (e) {}
+    }
+
+    // ---------- Terkunci karena keluar 3 kali: chat dengan operator sampai kunci dibuka ----------
+    let lockChatTimer = null;
+    let lockChatCount = -1;
+
+    function showExitLock() {
+      const ov = document.getElementById('exitLockOverlay');
+      if (ov.style.display !== 'flex') {
+        ov.style.display = 'flex';
+        lockChatCount = -1;
+      }
+      loadLockChat();
+      if (!lockChatTimer) lockChatTimer = setInterval(() => { loadLockChat(); checkSessionStatusOnServer(); }, 3000);
+    }
+
+    function hideExitLock() {
+      document.getElementById('exitLockOverlay').style.display = 'none';
+      if (lockChatTimer) { clearInterval(lockChatTimer); lockChatTimer = null; }
+    }
+
+    function renderLockChat(messages) {
+      const list = document.getElementById('lockChatList');
+      if (messages.length === lockChatCount) return;
+      lockChatCount = messages.length;
+      const jam = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+      list.innerHTML = messages.map(m => `
+        <div class="lock-msg lock-msg-${m.sender.toLowerCase()}">
+          ${m.sender === 'SYSTEM' ? '' : `<div class="lock-msg-who">${m.sender === 'STUDENT' ? 'Anda' : esc(m.sender_name || 'Operator')}</div>`}
+          <div class="lock-msg-body">${esc(m.body)}</div>
+          <div class="lock-msg-time">${jam(m.created_at)}</div>
+        </div>`).join('') || '<div class="lock-msg lock-msg-system"><div class="lock-msg-body">Belum ada pesan.</div></div>';
+      list.scrollTop = list.scrollHeight;
+    }
+
+    async function loadLockChat() {
+      if (!sessionId) return;
+      try {
+        const res = await fetch(`/api/ujian/chat?sessionId=${encodeURIComponent(sessionId)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        renderLockChat(data.messages || []);
+      } catch (e) {}
+    }
+
+    async function sendLockChat() {
+      const input = document.getElementById('lockChatInput');
+      const err = document.getElementById('lockChatErr');
+      const body = input.value.trim();
+      err.style.display = 'none';
+      if (!body) return;
+      try {
+        const res = await fetch('/api/ujian/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, body })
+        });
+        const data = await res.json();
+        if (!res.ok) { err.textContent = data.error || 'Pesan gagal dikirim.'; err.style.display = 'block'; return; }
+        input.value = '';
+        renderLockChat(data.messages || []);
+      } catch (e) {
+        err.textContent = 'Pesan gagal dikirim. Periksa jaringan.';
+        err.style.display = 'block';
+      }
+    }
+
+    function showExitNotice(reason) {
+      document.getElementById('lockedReasonText').textContent = reason || 'Terdeteksi keluar dari layar ujian CBT.';
+      document.getElementById('lockedRedOverlay').style.display = 'flex';
     }
 
     function showLockedScreen(reason) {

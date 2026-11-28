@@ -2134,3 +2134,27 @@ tr:last-child td {
 .lock-chat-form { display: flex; gap: 8px; margin-top: 10px; }
 .lock-chat-input { flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; font-size: 14px; font-family: inherit; }
 .lock-chat-send { width: auto !important; padding: 10px 16px !important; margin: 0 !important; }
+
+
+/* Jadwal di portal monitor: blok per tanggal berisi kartu sesi (seperti panel operator), tanpa tombol */
+.jd-day { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px; }
+.jd-day.is-today { border-color: rgba(35, 121, 58, 0.45); background: #f3f8f4; }
+.jd-day-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.jd-day-title { font-size: 15px; font-weight: 700; color: #172033; }
+.jd-day-sub { font-size: 12px; color: #64748b; margin-top: 2px; }
+.jd-sessions { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; align-items: start; }
+.jd-session { border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #fff; }
+.jd-session.is-active { border-color: rgba(35, 121, 58, 0.45); }
+.jd-session-head { padding: 10px 14px; background: #eef2fb; }
+.jd-session-name { font-weight: 600; color: #172033; }
+.jd-session-sub { font-size: 12px; color: #475569; margin-top: 2px; font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; }
+.jd-items { list-style: none; margin: 0; padding: 0; }
+.jd-item { padding: 10px 14px; border-top: 1px solid #f1f5f9; }
+.jd-item:first-child { border-top: 0; }
+.jd-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.jd-subject { font-size: 14px; font-weight: 600; color: #172033; }
+.jd-meta { font-size: 12px; color: #475569; margin-top: 3px; line-height: 1.5; }
+.jd-past { border: 1px dashed #cbd5e1; border-radius: 14px; padding: 0 14px; }
+.jd-past > summary { cursor: pointer; padding: 12px 0; font-weight: 600; color: #334155; }
+.jd-past-count { font-size: 12px; font-weight: 500; color: #64748b; margin-left: 6px; }
+.jd-past .jd-day { margin-bottom: 14px; opacity: 0.85; }

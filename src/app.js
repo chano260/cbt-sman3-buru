@@ -806,7 +806,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       WHERE e.is_active = 1 OR e.is_scheduled = 1
       ORDER BY e.is_active DESC, e.exam_date ASC, e.start_time ASC, e.id ASC
     `).all();
-    res.json({ jadwal });
+    // Tanggal hari ini (jam sekolah) supaya halaman memisahkan tanggal yang sudah lewat
+    res.json({ jadwal, today: schoolToday() });
   });
 
   app.post('/api/staff/login', (req, res) => {

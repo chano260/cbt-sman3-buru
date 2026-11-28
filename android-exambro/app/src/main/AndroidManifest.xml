@@ -8,6 +8,13 @@
     <!-- Getar untuk alarm saat siswa keluar dari layar ujian -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Android 11+: izinkan aplikasi menemukan mesin pembaca teks (suara "Ujian sudah selesai") -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

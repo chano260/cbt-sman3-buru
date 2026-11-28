@@ -487,6 +487,7 @@
 
   <script src="/dialog.js"></script>
   <script src="/math-render.js"></script>
+  <script src="/finish-sound.js"></script>
   <script>
     // Escape teks dari server sebelum dimasukkan ke innerHTML (mencegah XSS)
     function esc(v) {
@@ -712,6 +713,8 @@
     }
 
     async function confirmAndStartDirectExam() {
+      // Izin bunyi dibuka sekarang, supaya bunyi selesai tetap terdengar saat waktu habis tanpa ketukan
+      finishSound.prime();
       const inpTok = document.getElementById('inpSubtestToken');
       const token = (inpTok ? inpTok.value : '').trim();
       const tokErr = document.getElementById('subtestTokenErr');
@@ -1182,6 +1185,8 @@
 
     async function executeSubmitFinish() {
       closeModalConfirmFinish();
+      // Buka izin bunyi selagi masih di dalam ketukan tombol (Safari/SEB menolak bunyi tanpa ketukan)
+      finishSound.prime();
       const res = await fetch('/api/ujian/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1196,6 +1201,8 @@
     }
 
     function showFinishedScreen(customMsg) {
+      // Bunyi hanya saat ujian yang sedang dikerjakan berakhir (bukan saat membuka ulang ujian yang sudah selesai)
+      const wasActive = examActive;
       examActive = false;
       sessionStorage.removeItem('cbt_active_session_id');
       if (timerInterval) clearInterval(timerInterval);
@@ -1205,6 +1212,7 @@
       }
       if (customMsg) document.getElementById('finishMsgText').textContent = customMsg;
       showScreen('screenFinished');
+      if (wasActive) finishSound.play(/habis/i.test(customMsg || '') ? TIMEUP_TEXT : FINISH_TEXT);
     }
 
     // Security & Timer Watch

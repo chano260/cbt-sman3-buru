@@ -10,6 +10,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -47,6 +49,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Locale;
 
 /**
  * Aplikasi Ujian CBT SMA Negeri 3 Buru.
@@ -100,6 +103,12 @@ public class MainActivity extends Activity {
 
     private ToneGenerator alarmTone;
     private int savedAlarmVolume = -1;
+
+    // Bunyi selesai ujian: lonceng + suara "Ujian sudah selesai" (TTS bahasa Indonesia) di stream alarm
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private String pendingFinishText = null;
+    private int savedFinishVolume = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -536,7 +545,82 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopLeaveAlarm();
+        if (tts != null) {
+            try { tts.shutdown(); } catch (Exception ignored) { }
+            tts = null;
+        }
         super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------ bunyi selesai ujian
+
+    /** Siapkan pembaca teks lebih awal (saat ujian mulai) supaya siap ketika ujian selesai. */
+    private void ensureTts() {
+        if (tts != null) return;
+        try {
+            tts = new TextToSpeech(this, status -> {
+                if (status != TextToSpeech.SUCCESS || tts == null) return;
+                int lang = tts.setLanguage(new Locale("id", "ID"));
+                ttsReady = lang != TextToSpeech.LANG_MISSING_DATA && lang != TextToSpeech.LANG_NOT_SUPPORTED;
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { ui.post(() -> restoreFinishVolume()); }
+                    @Override public void onError(String id) { ui.post(() -> restoreFinishVolume()); }
+                });
+                if (pendingFinishText != null) {
+                    String text = pendingFinishText;
+                    pendingFinishText = null;
+                    ui.post(() -> speakFinish(text));
+                }
+            });
+        } catch (Exception e) {
+            tts = null;
+        }
+    }
+
+    /** Volume alarm penuh sementara: tetap terdengar walau HP mode senyap/getar. */
+    private void raiseFinishVolume() {
+        if (savedFinishVolume >= 0) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        try {
+            savedFinishVolume = am.getStreamVolume(AudioManager.STREAM_ALARM);
+            am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+        } catch (Exception ignored) {
+            savedFinishVolume = -1;
+        }
+    }
+
+    private void restoreFinishVolume() {
+        if (savedFinishVolume < 0) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        try {
+            if (am != null) am.setStreamVolume(AudioManager.STREAM_ALARM, savedFinishVolume, 0);
+        } catch (Exception ignored) {
+        }
+        savedFinishVolume = -1;
+    }
+
+    private void playFinishChime() {
+        try {
+            ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_ALARM, ToneGenerator.MAX_VOLUME);
+            tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 1200);
+            ui.postDelayed(tone::release, 1500);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void speakFinish(String text) {
+        if (tts == null || !ttsReady) {
+            // Tanpa data suara Indonesia: lonceng kedua sebagai pengganti suara
+            playFinishChime();
+            ui.postDelayed(this::restoreFinishVolume, 1600);
+            return;
+        }
+        Bundle params = new Bundle();
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM);
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "finish");
     }
 
     @Override
@@ -580,11 +664,35 @@ public class MainActivity extends Activity {
         public void enterLockMode() {
             ui.post(() -> {
                 examRunning = true;
+                ensureTts();
                 // Prompt "sematkan aplikasi?" bisa muncul lagi: beri masa tenggang yang sama seperti saat masuk
                 examStartedAt = System.currentTimeMillis();
                 try {
                     startLockTask();
                 } catch (Exception ignored) {
+                }
+            });
+        }
+
+        /** Dipanggil ujian.html saat ujian selesai: lonceng keras lalu suara pesan selesai. */
+        @JavascriptInterface
+        public void playFinishSound(String text) {
+            final String message = (text == null || text.trim().isEmpty()) ? "Ujian sudah selesai." : text;
+            ui.post(() -> {
+                raiseFinishVolume();
+                playFinishChime();
+                if (tts != null && ttsReady) {
+                    ui.postDelayed(() -> speakFinish(message), 1300);
+                } else {
+                    pendingFinishText = message;
+                    ensureTts();
+                    // Bila pembaca teks tidak siap dalam 4 detik, volume dikembalikan
+                    ui.postDelayed(() -> {
+                        if (pendingFinishText != null) {
+                            pendingFinishText = null;
+                            speakFinish(message);
+                        }
+                    }, 4000);
                 }
             });
         }
@@ -604,7 +712,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String appVersion() {
-            return "2.0.0";
+            return "2.1.0";
         }
     }
 

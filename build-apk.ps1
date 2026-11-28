@@ -14,8 +14,8 @@ $outDir = "$root\android-exambro\build-out"
 $keyDir = "$root\android-exambro\keystore"
 $keystore = "$keyDir\ujian-release.jks"
 $alias = "sman3buru-ujian"
-$versionCode = 2
-$versionName = "2.0.0"
+$versionCode = 3
+$versionName = "2.1.0"
 
 if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
 New-Item -ItemType Directory -Force -Path "$outDir\compiled_res", "$outDir\gen", "$outDir\classes", "$outDir\dex", $keyDir | Out-Null

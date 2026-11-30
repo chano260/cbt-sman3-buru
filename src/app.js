@@ -11,6 +11,7 @@ const { parseDocxBuffer, parseQuestionsFromText, generateWordTemplateBuffer } = 
 const { hashPassword, verifyPassword, safeEqual, randomToken, isDefaultStaffPassword } = require('./security');
 const { schoolToday, deactivatePastExams } = require('./schoolDate');
 const { normalizeStartTime, splitSessionLabel } = require('./examTime');
+const { secondsLeft, extendDeadline, canReopen } = require('./examTiming');
 const { createBackup, backupStatus } = require('./backup');
 const { cleanElectives, parseStudentSheet, importStudents, defaultPrefix, cleanPrefix } = require('./studentImport');
 
@@ -1056,7 +1057,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       staff,
       classes,
       teachers,
-      monitoring: loggedInOnly(monitoring),
+      monitoring: loggedInOnly(monitoring).map(withSessionTiming),
       loginStats: computeLoginStats(db, String(req.query.stats_date || '')),
       today,
       pgCount,
@@ -1417,7 +1418,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     // Sesi yang belum selesai ditutup sebagai selesai; jawaban yang sudah tersimpan tetap dinilai
     const tx = db.transaction(() => {
       const finished = db.prepare(`
-        UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, need_token_reverify = 0
+        UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, need_token_reverify = 0, finish_reason = 'CLOSED'
         WHERE exam_id = ? AND status != 'FINISHED'
       `).run(new Date().toISOString(), examId).changes;
       db.prepare('UPDATE exams SET is_scheduled = 0, is_active = 0 WHERE id = ?').run(examId);
@@ -2362,6 +2363,55 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     });
   });
 
+  // Sisa waktu & boleh-dibuka-lagi untuk baris Pantauan operator
+  function withSessionTiming(row) {
+    if (!row || !row.session_id) return row;
+    const s = db.prepare('SELECT s.*, e.duration_minutes FROM exam_sessions s JOIN exams e ON e.id = s.exam_id WHERE s.id = ?').get(row.session_id);
+    if (!s) return row;
+    return {
+      ...row,
+      remaining_seconds: s.status === 'FINISHED' ? 0 : secondsLeft(s, s.duration_minutes),
+      has_extra_time: s.deadline_at ? 1 : 0,
+      finish_reason: s.finish_reason || null,
+      can_reopen: canReopen(s, s.duration_minutes)
+    };
+  }
+
+  // Tambah waktu (hanya operator), mis. aplikasi siswa gangguan. Waktu dihitung dari batas yang berlaku atau
+  // dari sekarang bila sudah habis. Ujian yang tertutup karena waktu habis / ditutup operator dibuka lagi;
+  // yang dikumpulkan sendiri oleh siswa tidak.
+  app.post('/api/operator/sessions/:sessionId/extra-time', requireStaffAuth(['operator']), (req, res) => {
+    const loaded = loadSessionForStaff(req, res);
+    if (!loaded) return;
+    const minutes = Number(req.body && req.body.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) {
+      return res.status(400).json({ error: 'Tambahan waktu 1 sampai 120 menit.' });
+    }
+    const session = loaded.session;
+    const exam = db.prepare('SELECT duration_minutes FROM exams WHERE id = ?').get(session.exam_id);
+    let reopened = false;
+    if (session.status === 'FINISHED') {
+      if (!canReopen(session, exam.duration_minutes)) {
+        return res.status(409).json({ error: 'Ujian ini sudah dikumpulkan sendiri oleh siswa, jadi tidak bisa dibuka lagi.' });
+      }
+      reopened = true;
+    }
+    const deadline = extendDeadline(session, exam.duration_minutes, minutes);
+    const nowIso = new Date().toISOString();
+    db.transaction(() => {
+      if (reopened) {
+        db.prepare("UPDATE exam_sessions SET status = 'WORKING', finished_at = NULL, finish_reason = NULL, need_token_reverify = 0, exit_locked = 0 WHERE id = ?").run(session.id);
+      }
+      db.prepare('UPDATE exam_sessions SET deadline_at = ?, last_activity_at = ? WHERE id = ?').run(deadline, nowIso, session.id);
+      db.prepare(`INSERT INTO exam_chat_messages (session_id, sender, sender_name, body, created_at, read_by_staff)
+        VALUES (?, 'SYSTEM', 'Sistem', ?, ?, 1)`).run(session.id, reopened
+          ? `Ujian dibuka lagi oleh operator dengan tambahan waktu ${minutes} menit. Silakan login kembali.`
+          : `Waktu ujian ditambah ${minutes} menit oleh operator.`, nowIso);
+    })();
+    const fresh = db.prepare('SELECT * FROM exam_sessions WHERE id = ?').get(session.id);
+    res.json({ ok: true, reopened, deadline_at: deadline, remaining_seconds: secondsLeft(fresh, exam.duration_minutes) });
+  });
+
   app.post('/api/pengawas/unlock/:sessionId', requireStaffAuth(['pengawas', 'operator']), (req, res) => {
     const sessionId = Number(req.params.sessionId);
     if (!loadSessionForStaff(req, res)) return;
@@ -2753,9 +2803,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       else answersMap[a.question_id] = a.chosen_option;
     }
 
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000));
-    const totalSeconds = (exam.duration_minutes || 90) * 60;
-    const remainingSeconds = Math.max(0, totalSeconds - elapsedSeconds);
+    // Sisa waktu mengikuti batas waktu siswa (termasuk tambahan waktu dari operator)
+    const remainingSeconds = secondsLeft(session, exam.duration_minutes);
 
     res.json({
       session: {
@@ -2793,8 +2842,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     if (question.type !== 'ESAI') return res.status(400).json({ error: 'Hanya soal esai yang dapat ditandai sudah dijawab.' });
 
     const exam = db.prepare('SELECT duration_minutes FROM exams WHERE id = ?').get(session.exam_id);
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000));
-    if (exam && elapsedSeconds > (exam.duration_minutes || 90) * 60) {
+    if (exam && secondsLeft(session, exam.duration_minutes) <= 0) {
       return res.status(400).json({ error: 'Waktu ujian telah habis. Tekan Selesai untuk mengumpulkan ujian.', status: 'TIME_UP' });
     }
 
@@ -2835,9 +2883,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
 
     const exam = db.prepare('SELECT duration_minutes FROM exams WHERE id = ?').get(session.exam_id);
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000));
-    if (exam && elapsedSeconds > (exam.duration_minutes || 90) * 60) {
-      db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ? WHERE id = ?").run(new Date().toISOString(), session.id);
+    if (exam && secondsLeft(session, exam.duration_minutes) <= 0) {
+      db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, finish_reason = 'TIMEOUT' WHERE id = ?").run(new Date().toISOString(), session.id);
       return res.status(400).json({ error: 'Waktu ujian telah habis', status: 'FINISHED' });
     }
 
@@ -3054,7 +3101,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
 
     const finishedAt = new Date().toISOString();
-    db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ? WHERE id = ?").run(finishedAt, session.id);
+    db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, finish_reason = 'SUBMIT' WHERE id = ?").run(finishedAt, session.id);
 
     res.json({
       status: 'FINISHED',

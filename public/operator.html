@@ -847,6 +847,29 @@
     </div>
   </div>
 
+  <!-- MODAL TAMBAH WAKTU SISWA -->
+  <div id="modalExtraTime" class="modal-overlay" style="z-index:150;">
+    <div class="card modal-card" style="max-width:420px;">
+      <div class="card-header">
+        <div class="card-title" id="extraTimeTitle">Tambah waktu</div>
+        <button class="btn btn-sm btn-ghost" onclick="closeExtraTime()" aria-label="Tutup"><svg class="icon"><use href="#i-x"></use></svg></button>
+      </div>
+      <p class="card-sub" id="extraTimeDesc" style="margin:-8px 0 14px;"></p>
+      <div class="form-group">
+        <label for="extraTimeMinutes">Tambahan waktu</label>
+        <select id="extraTimeMinutes" class="input">
+          <option value="5">5 menit</option><option value="10">10 menit</option><option value="15" selected>15 menit</option>
+          <option value="20">20 menit</option><option value="30">30 menit</option><option value="45">45 menit</option><option value="60">60 menit</option>
+        </select>
+        <div class="hint">Dihitung dari sisa waktu sekarang; bila waktunya sudah habis, dihitung mulai sekarang.</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" type="button" onclick="closeExtraTime()">Batal</button>
+        <button class="btn btn-primary" type="button" onclick="submitExtraTime()">Simpan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL GANTI NAMA PAKET SEKALIGUS -->
   <div id="modalRenamePackages" class="modal-overlay" style="z-index:150;">
     <div class="card modal-card" style="max-width:620px;">
@@ -1428,6 +1451,11 @@
       mBody.innerHTML = filtered.map(m => {
         let badge = '<span class="badge badge-idle">Belum login</span>';
         if (m.status === 'WORKING') badge = `<span class="badge badge-working"><span class="live-dot"></span>Soal ${m.current_question_number || 1}</span>`;
+        // Sisa waktu siswa (termasuk tambahan dari operator)
+        const leftMin = typeof m.remaining_seconds === 'number' ? Math.ceil(m.remaining_seconds / 60) : null;
+        const timeSub = m.status !== 'FINISHED' && leftMin !== null
+          ? `<div class="cell-sub ${leftMin <= 5 ? 'text-red' : ''}">sisa ${leftMin} menit${m.has_extra_time ? ' (+tambahan)' : ''}</div>`
+          : '';
         if (m.status === 'FINISHED') badge = '<span class="badge badge-finished">Selesai</span>';
         if (m.status === 'LOCKED') badge = `<span class="badge badge-locked">${cbtIcon('lock')}Terkunci</span>`;
 
@@ -1444,7 +1472,7 @@
               ${esc(m.class_name)}
               <div class="cell-sub">${esc(m.room)} · <button class="btn-link" onclick="openChangeClassModal(${m.student_id}, '${escJs(safeName)}', '${escJs(m.class_name)}')">pindah kelas</button></div>
             </td>
-            <td>${badge}${subjBadge}</td>
+            <td>${badge}${subjBadge}${timeSub}</td>
             <td>
               <span class="mono">${m.answered_pg} / ${m.total_pg}</span>
               ${recentStr ? `<div class="cell-sub mono">${recentStr}</div>` : ''}
@@ -1457,6 +1485,8 @@
               <div class="cell-actions">
                 ${m.session_id ? `<button class="btn btn-xs btn-outline" onclick="openWorkMonitor(${m.session_id})">${cbtIcon('eye')}Pantau</button>` : ''}
                 ${m.status === 'LOCKED' ? `<button class="btn btn-xs btn-red" onclick="unlockSession(${m.session_id})">${cbtIcon('unlock')}Buka kunci</button>` : ''}
+                ${m.session_id && m.status !== 'FINISHED' ? `<button class="btn btn-xs btn-outline" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', ${leftMin === null ? 'null' : leftMin}, false)">${cbtIcon('clock')}Tambah waktu</button>` : ''}
+                ${m.session_id && m.can_reopen ? `<button class="btn btn-xs btn-primary" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', 0, true)" title="Ujian tertutup karena waktu habis / ditutup operator; jawaban lama tetap ada">${cbtIcon('clock')}Buka lagi + waktu</button>` : ''}
                 ${m.session_id ? `<button class="btn btn-xs btn-ghost" onclick="resetSession(${m.session_id})">Reset login</button>` : '<span class="text-muted">-</span>'}
               </div>
             </td>
@@ -2161,6 +2191,37 @@
     }
 
     // Sama persis dengan replaceTitleText di src/app.js (pratinjau = hasil simpan)
+    // Tambah waktu / buka lagi ujian siswa yang aplikasinya gangguan (hanya operator)
+    let extraTimeSessionId = null;
+    function openExtraTime(sessionId, name, leftMin, reopen) {
+      extraTimeSessionId = sessionId;
+      document.getElementById('extraTimeTitle').textContent = reopen ? 'Buka lagi ujian + tambah waktu' : 'Tambah waktu';
+      document.getElementById('extraTimeDesc').innerHTML = reopen
+        ? `Ujian <b>${esc(name)}</b> tertutup karena waktu habis. Jawaban yang sudah tersimpan tetap ada; siswa login lagi lalu melanjutkan.`
+        : `<b>${esc(name)}</b> · sisa waktu sekarang ${leftMin === null ? '-' : leftMin + ' menit'}.`;
+      document.getElementById('modalExtraTime').style.display = 'flex';
+    }
+    function closeExtraTime() {
+      document.getElementById('modalExtraTime').style.display = 'none';
+      extraTimeSessionId = null;
+    }
+    async function submitExtraTime() {
+      if (!extraTimeSessionId) return;
+      const minutes = Number(document.getElementById('extraTimeMinutes').value);
+      const res = await fetch(`/api/operator/sessions/${extraTimeSessionId}/extra-time`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ minutes })
+      });
+      const data = await res.json();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menambah waktu', 'warning');
+      closeExtraTime();
+      cbtAlert(data.reopened
+        ? `Ujian dibuka lagi. Sisa waktu ${Math.ceil(data.remaining_seconds / 60)} menit. Minta siswa login kembali.`
+        : `Waktu ditambah. Sisa waktu siswa sekarang ${Math.ceil(data.remaining_seconds / 60)} menit.`, 'success');
+      loadOverview();
+    }
+
     function replaceTitleText(title, find, replace) {
       const needle = String(find || '').trim();
       const source = String(title || '');

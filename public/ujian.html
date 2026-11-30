@@ -1298,6 +1298,11 @@
         const res = await fetch(`/api/ujian/session/${sessionId}`);
         if (!res.ok) return;
         const data = await res.json();
+        // Sisa waktu mengikuti server: tambahan waktu dari operator langsung terlihat
+        if (typeof data.session.remaining_seconds === 'number' && Math.abs(data.session.remaining_seconds - remainingSeconds) > 5) {
+          remainingSeconds = data.session.remaining_seconds;
+          updateTimerDisplay();
+        }
         if (data.session.status === 'LOCKED' && data.session.exit_locked) {
           hideLockedScreen();
           showExitLock();

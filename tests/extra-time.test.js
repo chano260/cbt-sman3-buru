@@ -123,7 +123,8 @@ const operator = fs.readFileSync(path.join(__dirname, '..', 'public', 'operator.
 const ujian = fs.readFileSync(path.join(__dirname, '..', 'public', 'ujian.html'), 'utf8');
 
 test('panel operator: tombol Tambah waktu / Buka lagi + waktu, dengan pilihan menit', () => {
-  const fn = operator.slice(operator.indexOf('function renderMonitoringTable('), operator.indexOf('function loginDonutSvg('));
+  // Isi baris Pantauan dibuat oleh monitorRowHtml (dipanggil renderMonitoringTable per sesi)
+  const fn = operator.slice(operator.indexOf('function monitorRowHtml('), operator.indexOf('function loginDonutSvg('));
   assert.match(fn, /openExtraTime\(/);
   assert.match(fn, /Buka lagi/);
   assert.match(fn, /remaining_seconds/);

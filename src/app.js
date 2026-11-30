@@ -921,9 +921,10 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       pgCount = scoreData.pgCount;
       esaiCount = scoreData.esaiCount;
     } else {
-      // Pantauan live menyeluruh: tampilkan semua siswa beserta status sesi ujian terbarunya
+      // Pantauan live menyeluruh: setiap sesi ujian hari ini (satu siswa bisa ikut Sesi 1, 2, 3), dan untuk
+      // siswa yang belum ujian hari ini cukup sesi terbarunya. Panel mengelompokkan baris per sesi.
       const allSessions = db.prepare(`
-        SELECT s.*, e.subject AS exam_subject, e.title AS exam_title
+        SELECT s.*, e.subject AS exam_subject, e.title AS exam_title, e.exam_date AS exam_date
         FROM exam_sessions s
         JOIN exams e ON e.id = s.exam_id
         ORDER BY s.last_activity_at DESC, s.id DESC
@@ -938,9 +939,20 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         }
       }
 
-      // Satu query untuk jawaban semua sesi terbaru (bukan satu query per siswa)
+      const todaysByStudent = new Map();
+      for (const s of allSessions) {
+        if (s.exam_date !== today) continue;
+        if (!todaysByStudent.has(s.student_id)) todaysByStudent.set(s.student_id, []);
+        todaysByStudent.get(s.student_id).push(s);
+      }
+      const rowSessionsByStudent = new Map();
+      for (const [studentId, latest] of latestSessionByStudent) {
+        rowSessionsByStudent.set(studentId, todaysByStudent.get(studentId) || [latest]);
+      }
+
+      // Satu query untuk jawaban semua sesi yang ditampilkan (bukan satu query per siswa)
       const overviewAnswers = new Map();
-      const latestIds = [...latestSessionByStudent.values()].map(s => s.id);
+      const latestIds = [...rowSessionsByStudent.values()].flat().map(s => s.id);
       for (let i = 0; i < latestIds.length; i += 400) {
         const chunk = latestIds.slice(i, i + 400);
         const rows = db.prepare(`
@@ -966,8 +978,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         });
       }
 
-      monitoring = students.map(st => {
-        const sess = latestSessionByStudent.get(st.id);
+      monitoring = students.flatMap(st => (rowSessionsByStudent.get(st.id) || [null]).map(sess => {
         if (!sess) {
           // Belum mulai: tampilkan ujian aktif yang memang untuk siswa ini (kelas & mapel pilihan)
           const own = pickExamForStudent(activeExams, st);
@@ -1040,7 +1051,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
           recent_choices: recentChoices,
           score
         };
-      });
+      }));
     }
 
     const qrBundle = await buildQrBundle(req);

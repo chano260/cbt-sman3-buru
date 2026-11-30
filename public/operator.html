@@ -242,10 +242,13 @@
               <select id="monClassFilter" class="input input-sm" style="width:auto;" onchange="renderMonitoringTable()">
                 <option value="ALL">Semua kelas</option>
               </select>
+              <input id="monSearch" class="input input-sm search-box" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / NISN" oninput="renderMonitoringTable()" aria-label="Cari siswa">
               <button class="btn btn-sm btn-outline" onclick="loadOverview()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
               <button class="btn btn-sm btn-soft" onclick="exportActiveExamExcel()"><svg class="icon"><use href="#i-sheet"></use></svg>Ekspor nilai PG (.xlsx)</button>
             </div>
           </div>
+          <!-- Tab sesi: siswa dikelompokkan per tanggal + sesi -->
+          <div id="monSessionTabs" class="mon-tabs" role="tablist" aria-label="Pilih sesi"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -1436,63 +1439,152 @@
       applyAllSearches();
     }
 
+    // Kelompok Pantauan per sesi (tanggal + nama sesi) memakai data jadwal di currentOverview.exams.
+    // Sesi hari ini dulu (urut sesi), lalu tanggal sebelumnya (terbaru dulu).
+    function groupMonitoringBySession(rows, examsById, today) {
+      const groups = new Map();
+      for (const m of rows) {
+        const e = examsById[m.exam_id] || {};
+        const date = e.exam_date || '';
+        const session = e.session_name || 'Tanpa sesi';
+        const key = `${date}|${session}`;
+        if (!groups.has(key)) groups.set(key, { key, date, session, isToday: Boolean(today) && date === today, rows: [], subjects: [], times: [], working: 0, finished: 0, locked: 0, active: false });
+        const g = groups.get(key);
+        g.rows.push(m);
+        if (e.subject && !g.subjects.includes(e.subject)) g.subjects.push(e.subject);
+        if (e.start_time && !g.times.includes(e.start_time)) g.times.push(e.start_time);
+        if (e.is_active) g.active = true;
+        if (m.status === 'WORKING') g.working++;
+        else if (m.status === 'FINISHED') g.finished++;
+        else if (m.status === 'LOCKED') g.locked++;
+      }
+      const list = [...groups.values()];
+      list.forEach(g => g.subjects.sort((a, b) => a.localeCompare(b, 'id')));
+      const bySession = (a, b) => a.session.localeCompare(b.session, 'id', { numeric: true });
+      const todays = list.filter(g => g.isToday).sort(bySession);
+      const others = list.filter(g => !g.isToday).sort((a, b) => b.date.localeCompare(a.date) || bySession(a, b));
+      return [...todays, ...others];
+    }
+
+    // Tab bawaan: sesi yang sedang aktif hari ini, lalu sesi terakhir hari ini, lalu sesi terbaru
+    function defaultMonitorSession(groups) {
+      if (!groups.length) return 'ALL';
+      const active = groups.filter(g => g.isToday && g.active);
+      if (active.length) return active[active.length - 1].key;
+      const todays = groups.filter(g => g.isToday);
+      if (todays.length) return todays[todays.length - 1].key;
+      return groups[0].key;
+    }
+
+    // Cari nama / nomor peserta / NISN; semua kata harus cocok
+    function matchMonitorSearch(m, query) {
+      const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+      if (!words.length) return true;
+      const text = [m.full_name, m.exam_number, m.nisn].join(' ').toLowerCase();
+      return words.every(w => text.includes(w));
+    }
+
+    let monSessionKey = null; // null = ikuti sesi bawaan; 'ALL' = semua sesi
+    function selectMonitorSession(key) {
+      monSessionKey = key;
+      renderMonitoringTable();
+    }
+
+    function monitorRowHtml(m) {
+      let badge = '<span class="badge badge-idle">Belum login</span>';
+      if (m.status === 'WORKING') badge = `<span class="badge badge-working"><span class="live-dot"></span>Soal ${m.current_question_number || 1}</span>`;
+      // Sisa waktu siswa (termasuk tambahan dari operator)
+      const leftMin = typeof m.remaining_seconds === 'number' ? Math.ceil(m.remaining_seconds / 60) : null;
+      const timeSub = m.status !== 'FINISHED' && leftMin !== null
+        ? `<div class="cell-sub ${leftMin <= 5 ? 'text-red' : ''}">sisa ${leftMin} menit${m.has_extra_time ? ' (+tambahan)' : ''}</div>`
+        : '';
+      if (m.status === 'FINISHED') badge = '<span class="badge badge-finished">Selesai</span>';
+      if (m.status === 'LOCKED') badge = `<span class="badge badge-locked">${cbtIcon('lock')}Terkunci</span>`;
+
+      const subjBadge = (m.exam_subject && m.exam_subject !== '-')
+        ? `<div class="cell-sub">${esc(m.exam_subject)}</div>`
+        : '';
+      const recentStr = (m.recent_choices || []).slice(-6).map(c => `${c.number}:${c.chosen}`).join(' ');
+      const safeName = m.full_name || '';
+      return `
+        <tr>
+          <td><span class="tag-mono">${esc(m.exam_number)}</span></td>
+          <td><div class="cell-name">${esc(m.full_name)}</div><div class="cell-sub">Meja ${esc(m.seat_number)}</div></td>
+          <td class="nowrap">
+            ${esc(m.class_name)}
+            <div class="cell-sub">${esc(m.room)} · <button class="btn-link" onclick="openChangeClassModal(${m.student_id}, '${escJs(safeName)}', '${escJs(m.class_name)}')">pindah kelas</button></div>
+          </td>
+          <td>${badge}${subjBadge}${timeSub}</td>
+          <td>
+            <span class="mono">${m.answered_pg} / ${m.total_pg}</span>
+            ${recentStr ? `<div class="cell-sub mono">${recentStr}</div>` : ''}
+          </td>
+          <td class="nowrap ${m.violation_count > 0 ? 'text-red' : 'text-muted'}">
+            ${m.violation_count > 0 ? `${m.violation_count}× keluar aplikasi` : 'Aman'}
+          </td>
+          <td class="mono text-strong">${m.score}</td>
+          <td>
+            <div class="cell-actions">
+              ${m.session_id ? `<button class="btn btn-xs btn-outline" onclick="openWorkMonitor(${m.session_id})">${cbtIcon('eye')}Pantau</button>` : ''}
+              ${m.status === 'LOCKED' ? `<button class="btn btn-xs btn-red" onclick="unlockSession(${m.session_id})">${cbtIcon('unlock')}Buka kunci</button>` : ''}
+              ${m.session_id && m.status !== 'FINISHED' ? `<button class="btn btn-xs btn-outline" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', ${leftMin === null ? 'null' : leftMin}, false)">${cbtIcon('clock')}Tambah waktu</button>` : ''}
+              ${m.session_id && m.can_reopen ? `<button class="btn btn-xs btn-primary" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', 0, true)" title="Ujian tertutup karena waktu habis / ditutup operator; jawaban lama tetap ada">${cbtIcon('clock')}Buka lagi + waktu</button>` : ''}
+              ${m.session_id ? `<button class="btn btn-xs btn-ghost" onclick="resetSession(${m.session_id})">Reset login</button>` : '<span class="text-muted">-</span>'}
+            </div>
+          </td>
+        </tr>
+      `;
+    }
+
     function renderMonitoringTable() {
       const filterCls = document.getElementById('monClassFilter') ? document.getElementById('monClassFilter').value : 'ALL';
+      const query = (document.getElementById('monSearch') || {}).value || '';
       const mBody = document.getElementById('monitoringBody');
+      const tabs = document.getElementById('monSessionTabs');
       if (!mBody) return;
-      const filtered = filterCls === 'ALL'
-        ? currentMonitoringList
-        : currentMonitoringList.filter(m => m.class_name === filterCls);
+      const byClass = filterCls === 'ALL' ? currentMonitoringList : currentMonitoringList.filter(m => m.class_name === filterCls);
+      const examsById = {};
+      ((currentOverview && currentOverview.exams) || []).forEach(e => { examsById[e.id] = e; });
+      const groups = groupMonitoringBySession(byClass, examsById, (currentOverview && currentOverview.today) || '');
+      if (monSessionKey && monSessionKey !== 'ALL' && !groups.some(g => g.key === monSessionKey)) monSessionKey = null;
+      const selected = monSessionKey || defaultMonitorSession(groups);
+      const searching = query.trim() !== '';
 
-      if (filtered.length === 0) {
+      const jam = (t) => String(t || '').replace(/(\d{1,2}):(\d{2})/, '$1.$2').replace(/\s*WIT$/i, '');
+      const hari = (d) => { const x = new Date(`${d}T00:00:00`); return isNaN(x) ? (d || '') : x.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' }); };
+      const groupLabel = (g) => `${g.session}${g.times.length ? ' · ' + g.times.map(jam).join(', ') : ''}${g.isToday ? '' : ' · ' + hari(g.date)}`;
+      if (tabs) {
+        tabs.innerHTML = groups.length ? [
+          `<button type="button" class="mon-tab${selected === 'ALL' ? ' is-active' : ''}" onclick="selectMonitorSession('ALL')">Semua <span class="mon-tab-count">${byClass.length}</span></button>`,
+          ...groups.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
+            ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`)
+        ].join('') : '';
+      }
+
+      // Saat mencari: cari di semua sesi supaya siswa langsung ketemu
+      const shown = groups
+        .filter(g => searching || selected === 'ALL' || g.key === selected)
+        .map(g => {
+          const rows = g.rows.filter(m => matchMonitorSearch(m, query));
+          const count = (st) => rows.filter(m => m.status === st).length;
+          return { ...g, rows, working: count('WORKING'), finished: count('FINISHED'), locked: count('LOCKED') };
+        })
+        .filter(g => g.rows.length);
+
+      if (!byClass.length) {
         mBody.innerHTML = '<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login. Siswa yang ujian lewat SMANTRI CBT tidak tampil di sini.</td></tr>';
         return;
       }
-      mBody.innerHTML = filtered.map(m => {
-        let badge = '<span class="badge badge-idle">Belum login</span>';
-        if (m.status === 'WORKING') badge = `<span class="badge badge-working"><span class="live-dot"></span>Soal ${m.current_question_number || 1}</span>`;
-        // Sisa waktu siswa (termasuk tambahan dari operator)
-        const leftMin = typeof m.remaining_seconds === 'number' ? Math.ceil(m.remaining_seconds / 60) : null;
-        const timeSub = m.status !== 'FINISHED' && leftMin !== null
-          ? `<div class="cell-sub ${leftMin <= 5 ? 'text-red' : ''}">sisa ${leftMin} menit${m.has_extra_time ? ' (+tambahan)' : ''}</div>`
-          : '';
-        if (m.status === 'FINISHED') badge = '<span class="badge badge-finished">Selesai</span>';
-        if (m.status === 'LOCKED') badge = `<span class="badge badge-locked">${cbtIcon('lock')}Terkunci</span>`;
-
-        const subjBadge = (m.exam_subject && m.exam_subject !== '-')
-          ? `<div class="cell-sub">${esc(m.exam_subject)}</div>`
-          : '';
-        const recentStr = (m.recent_choices || []).slice(-6).map(c => `${c.number}:${c.chosen}`).join(' ');
-        const safeName = m.full_name || '';
-        return `
-          <tr>
-            <td><span class="tag-mono">${esc(m.exam_number)}</span></td>
-            <td><div class="cell-name">${esc(m.full_name)}</div><div class="cell-sub">Meja ${esc(m.seat_number)}</div></td>
-            <td class="nowrap">
-              ${esc(m.class_name)}
-              <div class="cell-sub">${esc(m.room)} · <button class="btn-link" onclick="openChangeClassModal(${m.student_id}, '${escJs(safeName)}', '${escJs(m.class_name)}')">pindah kelas</button></div>
-            </td>
-            <td>${badge}${subjBadge}${timeSub}</td>
-            <td>
-              <span class="mono">${m.answered_pg} / ${m.total_pg}</span>
-              ${recentStr ? `<div class="cell-sub mono">${recentStr}</div>` : ''}
-            </td>
-            <td class="nowrap ${m.violation_count > 0 ? 'text-red' : 'text-muted'}">
-              ${m.violation_count > 0 ? `${m.violation_count}× keluar aplikasi` : 'Aman'}
-            </td>
-            <td class="mono text-strong">${m.score}</td>
-            <td>
-              <div class="cell-actions">
-                ${m.session_id ? `<button class="btn btn-xs btn-outline" onclick="openWorkMonitor(${m.session_id})">${cbtIcon('eye')}Pantau</button>` : ''}
-                ${m.status === 'LOCKED' ? `<button class="btn btn-xs btn-red" onclick="unlockSession(${m.session_id})">${cbtIcon('unlock')}Buka kunci</button>` : ''}
-                ${m.session_id && m.status !== 'FINISHED' ? `<button class="btn btn-xs btn-outline" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', ${leftMin === null ? 'null' : leftMin}, false)">${cbtIcon('clock')}Tambah waktu</button>` : ''}
-                ${m.session_id && m.can_reopen ? `<button class="btn btn-xs btn-primary" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', 0, true)" title="Ujian tertutup karena waktu habis / ditutup operator; jawaban lama tetap ada">${cbtIcon('clock')}Buka lagi + waktu</button>` : ''}
-                ${m.session_id ? `<button class="btn btn-xs btn-ghost" onclick="resetSession(${m.session_id})">Reset login</button>` : '<span class="text-muted">-</span>'}
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join('');
+      if (!shown.length) {
+        mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">${searching ? `Tidak ada siswa yang cocok dengan "${esc(query.trim())}"` : 'Belum ada siswa di sesi ini.'}</td></tr>`;
+        return;
+      }
+      mBody.innerHTML = shown.map(g => `
+          <tr class="mon-group-row"><td colspan="8">
+            <span class="mon-group-title">${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))}</span>
+            <span class="mon-group-sub">${esc(g.subjects.join(', ') || '-')} · ${g.rows.length} siswa · ${g.working} mengerjakan · ${g.finished} selesai${g.locked ? ` · <b class="text-red">${g.locked} terkunci</b>` : ''}</span>
+          </td></tr>
+          ${g.rows.map(monitorRowHtml).join('')}`).join('');
     }
 
     // Donat login per sesi: mengerjakan, selesai, terkunci, sisanya belum login

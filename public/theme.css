@@ -1109,3 +1109,17 @@
   .ui-v2 .chat-layout { grid-template-columns: minmax(0, 1fr); }
   .ui-v2 .chat-toasts { bottom: 84px; }
 }
+
+
+/* Pantauan langsung per sesi: tab sesi + judul kelompok */
+.ui-v2 .mon-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 12px; scrollbar-width: thin; }
+.ui-v2 .mon-tabs:empty { display: none; }
+.ui-v2 .mon-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--slate); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.ui-v2 .mon-tab:hover { background: var(--raised); }
+.ui-v2 .mon-tab.is-active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.ui-v2 .mon-tab-count { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--raised); color: var(--slate); }
+.ui-v2 .mon-tab.is-active .mon-tab-count { background: #fff; color: var(--primary); }
+.ui-v2 .mon-tab-locked { font-size: 11px; font-weight: 700; color: var(--red); }
+.ui-v2 .mon-group-row td { background: var(--raised); padding: 9px 14px; border-top: 1px solid var(--border-subtle); }
+.ui-v2 .mon-group-title { font-weight: 700; margin-right: 10px; display: inline-flex; align-items: center; gap: 6px; }
+.ui-v2 .mon-group-sub { font-size: 12px; color: var(--muted); }

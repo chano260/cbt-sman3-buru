@@ -2851,13 +2851,24 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     if (question.type !== 'PG') return res.status(400).json({ error: 'Soal esai dijawab dengan foto lembar jawaban, bukan pilihan ganda.' });
 
     const nowIso = new Date().toISOString();
+    // Siswa yang cepat mengganti jawaban mengirim beberapa kiriman; di jaringan lambat urutan tibanya bisa
+    // terbalik. Kiriman dengan nomor urut lebih kecil dari yang tersimpan diabaikan.
+    const seq = Number(req.body && req.body.clientSeq);
+    const clientSeq = Number.isFinite(seq) && seq > 0 ? Math.floor(seq) : null;
+    if (clientSeq !== null) {
+      const existing = db.prepare('SELECT chosen_option, client_seq FROM answers WHERE session_id = ? AND question_id = ?').get(session.id, Number(questionId));
+      if (existing && existing.client_seq !== null && existing.client_seq !== undefined && clientSeq < existing.client_seq) {
+        return res.json({ saved: true, stale: true, questionId: Number(questionId), chosenOption: existing.chosen_option });
+      }
+    }
     db.prepare(`
-      INSERT INTO answers (session_id, question_id, chosen_option, updated_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO answers (session_id, question_id, chosen_option, updated_at, client_seq)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(session_id, question_id) DO UPDATE SET
         chosen_option = excluded.chosen_option,
-        updated_at = excluded.updated_at
-    `).run(session.id, Number(questionId), validOption, nowIso);
+        updated_at = excluded.updated_at,
+        client_seq = excluded.client_seq
+    `).run(session.id, Number(questionId), validOption, nowIso, clientSeq);
 
     if (currentQuestionNumber) {
       db.prepare('UPDATE exam_sessions SET current_question_number = ?, last_activity_at = ? WHERE id = ?').run(Number(currentQuestionNumber), nowIso, session.id);

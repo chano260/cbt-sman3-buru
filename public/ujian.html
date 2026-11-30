@@ -292,6 +292,7 @@
     <div class="exambppp-exam-subbar">
       <div style="display:flex;align-items:center;gap:12px;">
         <span style="font-size:13.5px;font-weight:600;color:#172033;" id="subbarQuestionNumber">Soal Nomor 1</span>
+        <span id="saveStatus" class="save-status" aria-live="polite"></span>
         <div class="exambppp-zoom-group">
           <button class="exambppp-zoom-btn" title="Perkecil Ukuran Teks" onclick="changeFontSize(-1)">Q-</button>
           <button class="exambppp-zoom-btn" title="Perbesar Ukuran Teks" onclick="changeFontSize(1)">Q+</button>
@@ -489,6 +490,7 @@
   <script src="/dialog.js"></script>
   <script src="/math-render.js"></script>
   <script src="/finish-sound.js"></script>
+  <script src="/answer-sync.js"></script>
   <script>
     // Escape teks dari server sebelum dimasukkan ke innerHTML (mencegah XSS)
     function esc(v) {
@@ -533,6 +535,56 @@
     };
 
     let sessionId = sessionStorage.getItem('cbt_active_session_id') || null;
+
+    // Antrean simpan jawaban PG: dicoba ulang saat jaringan putus, ditahan saat terkunci / perlu token,
+    // dan ditunggu sampai semua tersimpan sebelum ujian dikumpulkan
+    const answerSync = createAnswerSync({
+      send: async (body) => {
+        const res = await fetch('/api/ujian/answer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, ...body })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (e) { /* abaikan */ }
+        return { status: res.status, data };
+      },
+      onState: renderSaveStatus,
+      onBlocked: (code) => {
+        if (code === 428) document.getElementById('reverifyTokenOverlay').style.display = 'flex';
+        else checkSessionStatusOnServer();
+      },
+      onFinished: () => checkSessionStatusOnServer()
+    });
+
+    function renderSaveStatus(st) {
+      const el = document.getElementById('saveStatus');
+      if (!el) return;
+      // Teks pendek supaya muat di bilah soal HP; penjelasan lengkap di title
+      let text = 'Tersimpan ✓';
+      let tip = 'Semua jawaban sudah tersimpan di server.';
+      let cls = 'is-saved';
+      if (st.blocked && st.pending) {
+        text = `⚠ ${st.pending} menunggu`; cls = 'is-error';
+        tip = `${st.pending} jawaban akan dikirim setelah kunci dibuka / token dimasukkan.`;
+      } else if (st.error) {
+        text = `⚠ ${st.pending} belum tersimpan`; cls = 'is-error';
+        tip = `${st.pending} jawaban belum tersimpan karena jaringan terputus. Sistem mencoba lagi otomatis.`;
+      } else if (st.pending) {
+        text = 'Menyimpan…'; cls = 'is-saving'; tip = 'Jawaban sedang dikirim ke server.';
+      }
+      // Layar HP sempit: tanda singkat saja (✓ / … / ⚠ jumlah)
+      if (window.innerWidth < 480) text = cls === 'is-saved' ? '✓' : cls === 'is-saving' ? '…' : `⚠ ${st.pending}`;
+      el.textContent = text;
+      el.title = tip;
+      el.className = `save-status ${cls}`;
+    }
+
+    // Jaringan kembali: kirim jawaban yang tertunda
+    window.addEventListener('online', () => answerSync.resume());
+    window.addEventListener('beforeunload', (e) => {
+      if (answerSync.pendingCount() > 0) { e.preventDefault(); e.returnValue = ''; }
+    });
     let selectedStudent = null;
     let verifiedNisnLast4 = '';
     let examData = null;
@@ -883,7 +935,7 @@
       const data = await res.json();
       examData = data;
       questions = data.questions || [];
-      answers = data.answers || {};
+      answers = { ...(data.answers || {}), ...answerSync.pendingAnswers() };
       essayAnswered = data.essayAnswered || {};
       remainingSeconds = data.session.remaining_seconds || 5400;
 
@@ -1065,17 +1117,8 @@
     async function selectPgAnswer(questionId, letter) {
       answers[questionId] = letter;
       renderCurrentQuestion();
-
-      const res = await fetch('/api/ujian/answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, questionId, chosenOption: letter })
-      });
-      if (res.status === 423) {
-        showLockedScreen('Sesi ujian dijeda oleh sistem keamanan CBT.');
-      } else if (res.status === 428) {
-        document.getElementById('reverifyTokenOverlay').style.display = 'flex';
-      }
+      // Dikirim lewat antrean: dicoba ulang sampai server benar-benar menyimpan
+      answerSync.save(questionId, letter);
     }
 
     // Soal baru dibaca dari atas
@@ -1188,6 +1231,11 @@
       closeModalConfirmFinish();
       // Buka izin bunyi selagi masih di dalam ketukan tombol (Safari/SEB menolak bunyi tanpa ketukan)
       finishSound.prime();
+      const unsaved = await answerSync.flush();
+      if (unsaved > 0) {
+        cbtAlert(`${unsaved} jawaban belum tersimpan karena jaringan terputus. Tunggu sampai tanda "Tersimpan ✓" muncul di atas soal, lalu tekan Kumpulkan lagi.`, 'warning', 'Jawaban belum tersimpan');
+        return;
+      }
       const res = await fetch('/api/ujian/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1265,6 +1313,7 @@
         } else {
           // Kunci dibuka operator dari chat: langsung lanjut
           hideExitLock();
+          answerSync.resume();
         }
       } catch (e) {}
     }
@@ -1419,6 +1468,7 @@
       hideLockedScreen();
       document.getElementById('reverifyTokenOverlay').style.display = 'none';
       await loadExamSession();
+      answerSync.resume();
     }
 
     async function submitResumeToken() {
@@ -1439,6 +1489,7 @@
       document.getElementById('inpResumeToken').value = '';
       document.getElementById('reverifyTokenOverlay').style.display = 'none';
       await loadExamSession();
+      answerSync.resume();
     }
   </script>
 </body>

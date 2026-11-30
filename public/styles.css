@@ -2158,3 +2158,12 @@ tr:last-child td {
 .jd-past > summary { cursor: pointer; padding: 12px 0; font-weight: 600; color: #334155; }
 .jd-past-count { font-size: 12px; font-weight: 500; color: #64748b; margin-left: 6px; }
 .jd-past .jd-day { margin-bottom: 14px; opacity: 0.85; }
+
+
+/* Penanda simpan jawaban di bilah soal */
+.save-status { font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; white-space: nowrap; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+#subbarQuestionNumber { white-space: nowrap; }
+.save-status:empty { display: none; }
+.save-status.is-saved { background: #ecfdf5; color: #047857; }
+.save-status.is-saving { background: #eff6ff; color: #1d4ed8; }
+.save-status.is-error { background: #fef2f2; color: #b91c1c; }

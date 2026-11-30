@@ -217,11 +217,16 @@ function initDb(dbPath = DEFAULT_DB_PATH) {
     "ALTER TABLE answers ADD COLUMN client_seq INTEGER",
     // Batas waktu khusus siswa (tambahan waktu dari operator) dan alasan ujian selesai: SUBMIT | TIMEOUT | CLOSED
     "ALTER TABLE exam_sessions ADD COLUMN deadline_at TEXT",
-    "ALTER TABLE exam_sessions ADD COLUMN finish_reason TEXT"
+    "ALTER TABLE exam_sessions ADD COLUMN finish_reason TEXT",
+    // Waktu ujian diaktifkan: ujian yang diaktifkan setelah jam token mati otomatis tidak ikut dimatikan
+    "ALTER TABLE exams ADD COLUMN activated_at TEXT"
   ];
   for (const sql of safeAlter) {
     try { db.exec(sql); } catch {}
   }
+  // Ujian yang sudah aktif sebelum ada catatan waktu aktivasi: dianggap diaktifkan pagi ini, supaya tetap
+  // dimatikan pada jam token mati otomatis
+  db.prepare("UPDATE exams SET activated_at = '2000-01-01T00:00:00.000Z' WHERE is_active = 1 AND activated_at IS NULL").run();
   splitLegacySessionNames(db);
 
   // Tanda "sudah dijadwalkan". Untuk database lama: paket yang aktif atau sudah pernah dipakai siswa

@@ -1123,3 +1123,9 @@
 .ui-v2 .mon-group-row td { background: var(--raised); padding: 9px 14px; border-top: 1px solid var(--border-subtle); }
 .ui-v2 .mon-group-title { font-weight: 700; margin-right: 10px; display: inline-flex; align-items: center; gap: 6px; }
 .ui-v2 .mon-group-sub { font-size: 12px; color: var(--muted); }
+
+
+/* Jam token mati otomatis di Daftar jadwal ujian */
+.ui-v2 .auto-off-field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--slate); white-space: nowrap; }
+.ui-v2 .auto-off-field .icon { width: 15px; height: 15px; }
+.ui-v2 .auto-off-field select { width: auto; }

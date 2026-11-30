@@ -518,7 +518,13 @@
               <div class="card-title">Daftar jadwal ujian</div>
               <p class="card-sub">Butir soal dikelola di menu Bank soal masuk</p>
             </div>
-            <input id="examSearch" class="input input-sm search-box" type="search" placeholder="Cari mapel, kelas, sesi, token" oninput="filterTable('examSearch', 'examsTableBody')">
+            <div class="row">
+              <label class="auto-off-field" title="Setiap hari pada jam ini semua ujian yang aktif dimatikan (token mati). Siswa yang sedang mengerjakan tetap sampai waktunya habis. Ujian yang diaktifkan setelah jam ini tidak ikut.">
+                <svg class="icon"><use href="#i-clock"></use></svg>Token mati otomatis
+                <select id="autoOffTime" class="input input-sm" onchange="saveAutoOffTime(this.value)"></select>
+              </label>
+              <input id="examSearch" class="input input-sm search-box" type="search" placeholder="Cari mapel, kelas, sesi, token" oninput="filterTable('examSearch', 'examsTableBody')">
+            </div>
           </div>
           <div id="examsTableBody" class="schedule-days"></div>
         </div>
@@ -1276,6 +1282,8 @@
       }
 
       currentMonitoringList = data.monitoring || [];
+      const autoOff = document.getElementById('autoOffTime');
+      if (autoOff && document.activeElement !== autoOff && typeof data.autoOffTime === 'string') autoOff.value = data.autoOffTime;
       renderMonitoringTable();
       renderLoginStats(data.loginStats);
 
@@ -2167,6 +2175,25 @@
     // "07:15 WIT" ditulis "07.15 WIT" (format jam Indonesia)
     function formatJam(value) {
       return String(value || '').replace(/(\d{1,2}):(\d{2})/, '$1.$2');
+    }
+
+    // Jam token mati otomatis (bawaan 14.00 WIT)
+    (function fillAutoOffSelect() {
+      const sel = document.getElementById('autoOffTime');
+      if (!sel) return;
+      sel.innerHTML = '<option value="">Tidak otomatis</option>' + startTimeOptions().map(t => `<option value="${t}">pukul ${formatJam(t)}</option>`).join('');
+      sel.value = '14:00';
+    })();
+
+    async function saveAutoOffTime(time) {
+      const res = await fetch('/api/operator/settings/auto-off', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ time })
+      });
+      const data = await res.json();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyimpan jam token mati otomatis', 'warning');
+      cbtAlert(time ? `Setiap hari pukul ${formatJam(time)} WIT semua token ujian mati otomatis.` : 'Token tidak lagi dimatikan otomatis.', 'success');
     }
 
     (function fillStartTimeSelect() {

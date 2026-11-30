@@ -9,7 +9,7 @@ const XLSX = require('xlsx');
 const QRCode = require('qrcode');
 const { parseDocxBuffer, parseQuestionsFromText, generateWordTemplateBuffer } = require('./wordParser');
 const { hashPassword, verifyPassword, safeEqual, randomToken, isDefaultStaffPassword } = require('./security');
-const { schoolToday, deactivatePastExams } = require('./schoolDate');
+const { schoolToday, deactivatePastExams, retireExams, getAutoOffTime } = require('./schoolDate');
 const { normalizeStartTime, splitSessionLabel } = require('./examTime');
 const { secondsLeft, extendDeadline, canReopen } = require('./examTiming');
 const { createBackup, backupStatus } = require('./backup');
@@ -230,8 +230,8 @@ function pickExamForClass(activeExams, className) {
 // Pencocokan ujian aktif sesuai kelas (dan mapel pilihan) siswa: ujian paralel, anti-tertukar.
 // Menerima data siswa (disarankan) atau hanya nama kelas.
 function getActiveExamForStudent(db, studentOrClass) {
-  // Ujian kemarin yang lupa dimatikan tidak boleh lagi dibuka siswa
-  deactivatePastExams(db);
+  // Ujian kemarin yang lupa dimatikan, atau yang lewat jam token mati otomatis, tidak boleh lagi dibuka siswa
+  retireExams(db);
   const actives = db.prepare('SELECT * FROM exams WHERE is_active = 1 ORDER BY id DESC').all();
   if (studentOrClass && typeof studentOrClass === 'object') {
     const pick = pickExamForStudent(actives, studentOrClass);
@@ -872,7 +872,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   // ==================== PANEL OPERATOR ====================
   app.get('/api/operator/overview', requireStaffAuth(['operator']), async (req, res) => {
     const today = schoolToday();
-    deactivatePastExams(db, today);
+    retireExams(db);
     const exams = db.prepare(`
       SELECT e.*,
         u.full_name AS teacher_name,
@@ -1071,6 +1071,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       monitoring: loggedInOnly(monitoring).map(withSessionTiming),
       loginStats: computeLoginStats(db, String(req.query.stats_date || '')),
       today,
+      autoOffTime: getAutoOffTime(db),
       pgCount,
       esaiCount
     });
@@ -1324,6 +1325,20 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json({ id: newExamId, is_active: 0, autoCopiedQuestions: autoCopied });
   });
 
+  // Jam token mati otomatis (bawaan 14:00 WIT); kosong = tidak otomatis
+  app.post('/api/operator/settings/auto-off', requireStaffAuth(['operator']), (req, res) => {
+    const time = String((req.body && req.body.time) || '').trim();
+    if (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      return res.status(400).json({ error: 'Jam tidak sah. Pakai format 14:00.' });
+    }
+    setSetting('auto_off_time', time);
+    res.json({ ok: true, autoOffTime: time });
+  });
+
+  // Matikan ujian pada jam batas walau tidak ada yang membuka panel (diperiksa tiap menit)
+  const retireTimer = setInterval(() => { try { retireExams(db); } catch (e) { /* abaikan */ } }, 60 * 1000);
+  if (retireTimer.unref) retireTimer.unref();
+
   // Aktifkan satu paket: salin soal otomatis bila kosong, hentikan ujian aktif lain di kelas yang sama, token baru keluar
   function activateExamPackage(targetExam) {
     const examId = targetExam.id;
@@ -1339,8 +1354,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
     deactivateOverlappingExams(db, examId, targetExam.class_target, targetExam.is_elective);
     // Token baru keluar saat ujian diaktifkan (bukan saat dijadwalkan)
-    db.prepare('UPDATE exams SET is_active = 1, is_scheduled = 1, token = ?, prev_token = NULL, token_updated_at = ? WHERE id = ?')
-      .run(generateRandomToken(), new Date().toISOString(), examId);
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE exams SET is_active = 1, is_scheduled = 1, token = ?, prev_token = NULL, token_updated_at = ?, activated_at = ? WHERE id = ?')
+      .run(generateRandomToken(), nowIso, nowIso, examId);
     return { activated: examId, total_questions: qCount + autoCopied, autoCopiedQuestions: autoCopied };
   }
 

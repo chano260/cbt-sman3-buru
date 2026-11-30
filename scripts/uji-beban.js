@@ -152,6 +152,8 @@ function prepareData(dbPath, opts) {
   const db = initDb(dbPath);
   const exam = db.prepare('SELECT * FROM exams WHERE is_active = 1 ORDER BY id DESC').get();
   db.prepare('UPDATE exams SET class_target = ?, duration_minutes = 600 WHERE id = ?').run(CLASS_NAME, exam.id);
+  // Uji beban bisa dijalankan kapan saja: jam token mati otomatis (bawaan 14:00) dimatikan di database uji
+  db.prepare("INSERT INTO settings (key, value) VALUES ('auto_off_time', '') ON CONFLICT(key) DO UPDATE SET value = ''").run();
 
   const rooms = Array.from({ length: opts.pengawas }, (_, i) => `Ruang ${pad(i + 1, 2)}`);
   const insertStudent = db.prepare(`INSERT INTO students (exam_number, nisn, full_name, class_name, room, seat_number, password, birth_info)

@@ -15,4 +15,47 @@ function deactivatePastExams(db, today = schoolToday()) {
   `).run(today).changes;
 }
 
-module.exports = { SCHOOL_TZ, schoolToday, deactivatePastExams };
+// ---- Token mati otomatis pada jam tertentu (bawaan 14:00 WIT, diatur operator; kosong = tidak otomatis)
+const AUTO_OFF_DEFAULT = '14:00';
+
+function getAutoOffTime(db) {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'auto_off_time'").get();
+  return row ? String(row.value || '') : AUTO_OFF_DEFAULT;
+}
+
+// Selisih zona sekolah terhadap UTC (menit) pada saat `now`
+function schoolOffsetMinutes(now) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: SCHOOL_TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }).formatToParts(now).map(x => [x.type, x.value]));
+  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return Math.round((asUtc - Math.floor(now.getTime() / 1000) * 1000) / 60000);
+}
+
+// Waktu batas hari ini (jam sekolah) sebagai Date
+function cutoffInstant(time, now = new Date()) {
+  const [h, m] = String(time).split(':').map(Number);
+  const [y, mo, d] = schoolToday(now).split('-').map(Number);
+  return new Date(Date.UTC(y, mo - 1, d, h, m) - schoolOffsetMinutes(now) * 60000);
+}
+
+// Setelah jam batas, ujian yang aktif dimatikan (token mati, login baru ditolak). Ujian yang diaktifkan
+// setelah jam batas (mis. ujian susulan) tidak ikut. Siswa yang sedang mengerjakan tetap sampai waktunya habis.
+// Waktu aktivasi kosong (tidak diketahui) tidak disentuh; ujian aktif dari sebelum fitur ini diisi saat db dibuka.
+function deactivateAfterCutoff(db, now = new Date()) {
+  const time = getAutoOffTime(db);
+  if (!/^\d{2}:\d{2}$/.test(time)) return 0;
+  const cutoff = cutoffInstant(time, now);
+  if (now < cutoff) return 0;
+  return db.prepare(`
+    UPDATE exams SET is_active = 0
+    WHERE is_active = 1 AND activated_at IS NOT NULL AND activated_at < ?
+  `).run(cutoff.toISOString()).changes;
+}
+
+// Dipanggil saat Pantauan dibuka, siswa login, dan tiap menit
+function retireExams(db, now = new Date()) {
+  return deactivatePastExams(db, schoolToday(now)) + deactivateAfterCutoff(db, now);
+}
+
+module.exports = { SCHOOL_TZ, schoolToday, deactivatePastExams, getAutoOffTime, cutoffInstant, deactivateAfterCutoff, retireExams };

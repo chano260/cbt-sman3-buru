@@ -83,6 +83,7 @@
               <div class="token-value" id="statToken">-</div>
               <button class="btn btn-sm btn-on-board" id="btnRefreshToken" onclick="refreshToken()"><svg class="icon"><use href="#i-refresh"></use></svg>Acak sekarang</button>
             </div>
+            <button class="btn btn-sm btn-on-board token-off-btn" id="btnDeactivateAll" onclick="deactivateAllExams()" title="Semua ujian aktif dimatikan; siswa yang sedang mengerjakan tetap sampai waktunya habis"><svg class="icon"><use href="#i-x"></use></svg>Matikan semua token</button>
             <div class="token-meta"><svg class="icon"><use href="#i-clock"></use></svg><span id="statTokenTimer">Berganti otomatis tiap 15 menit</span></div>
             <div class="token-exam" id="statExamTitle">Memuat jadwal aktif...</div>
           </div>
@@ -1242,6 +1243,7 @@
         if (warnBox) warnBox.style.display = 'none';
       }
       document.getElementById('btnRefreshToken').disabled = !data.activeExam;
+      document.getElementById('btnDeactivateAll').disabled = !data.activeExam;
 
       // Populate filter ujian jika belum ada atau diperbarui
       if (data.exams && data.exams.length) {
@@ -1340,6 +1342,7 @@
                 ${e.is_active ? `<span class="tag-mono">${esc(e.token)}</span>` : `<span class="cell-sub">${isPast ? 'Dinonaktifkan otomatis' : 'Token belum aktif'}</span>`}
                 <div class="cell-actions">
                   ${!e.is_active && !isPast ? `<button class="btn btn-xs ${totalQ > 0 ? 'btn-primary' : 'btn-outline'}" onclick="activateExam(${e.id}, ${totalQ})">${cbtIcon('play')}${totalQ > 0 ? 'Aktifkan' : 'Aktifkan (0 soal)'}</button>` : ''}
+                  ${e.is_active ? `<button class="btn btn-xs btn-danger-outline" onclick="deactivateExam(${e.id}, '${escJs(safeSubject)}')" title="Token mati; siswa yang sedang mengerjakan tetap sampai waktunya habis">${cbtIcon('x')}Matikan</button>` : ''}
                   <button class="btn btn-xs btn-danger-outline" onclick="unscheduleExam(${e.id}, '${escJs(safeSubject + ' — ' + (e.title || ''))}')" title="Paket kembali ke Bank soal masuk; soal tidak dihapus">${cbtIcon('x')}Batalkan</button>
                 </div>
               </div>
@@ -1348,11 +1351,14 @@
       const sessionCardHtml = (g, isPast) => {
         const gi = groupIndex++;
         const open = isSessionGroupOpen(g.key, !isPast && (g.key === defaultOpenKey || g.active > 0));
+        const offAll = g.active
+          ? `<button class="btn btn-xs btn-danger-outline" onclick="event.stopPropagation(); deactivateSession('${escJs(g.date)}', '${escJs(g.session)}', ${g.active})">${cbtIcon('x')}Matikan semua</button>`
+          : '';
         const headAction = isPast
-          ? ''
+          ? offAll
           : g.active === g.items.length
-            ? '<span class="badge badge-working"><span class="live-dot"></span>Semua aktif</span>'
-            : `<button class="btn btn-xs btn-primary" onclick="event.stopPropagation(); activateSession('${escJs(g.date)}', '${escJs(g.session)}', ${g.items.length})">${cbtIcon('play')}Aktifkan semua</button>`;
+            ? `<span class="badge badge-working"><span class="live-dot"></span>Semua aktif</span>${offAll}`
+            : `<button class="btn btn-xs btn-primary" onclick="event.stopPropagation(); activateSession('${escJs(g.date)}', '${escJs(g.session)}', ${g.items.length})">${cbtIcon('play')}Aktifkan semua</button>${offAll}`;
         return `
         <article class="session-card${open ? ' is-open' : ''}${g.active ? ' has-active' : ''}" data-group="${gi}">
           <div class="session-card-head" role="button" tabindex="0" onclick="toggleSessionGroup('${escJs(g.key)}', ${gi})" aria-expanded="${open}">
@@ -1361,7 +1367,7 @@
               <div class="session-group-title">${esc(g.session || 'Tanpa sesi')}</div>
               <div class="cell-sub">${[...new Set(g.items.map(e => formatJam(e.start_time)).filter(Boolean))].map(esc).join(', ') || 'Jam belum diatur'} · ${g.items.length} jadwal${g.active ? ` · ${g.active} aktif` : ''}</div>
             </div>
-            ${headAction}
+            ${headAction ? `<div class="session-head-actions">${headAction}</div>` : ''}
           </div>
           <div class="session-card-summary">${g.items.map(e => `<span class="subject-chip">${esc(e.subject)}</span>`).join('')}</div>
           <ul class="session-card-list">${g.items.map(e => schedItemHtml(e, isPast)).join('')}</ul>
@@ -2269,6 +2275,42 @@
       card.querySelector('.session-card-head').setAttribute('aria-expanded', String(open));
       sessionGroupState[key] = open;
       try { localStorage.setItem(SESSION_GROUP_STORE, JSON.stringify(sessionGroupState)); } catch {}
+    }
+
+    // Matikan ujian manual: token mati, login baru ditolak; jadwal tetap; siswa yang sedang mengerjakan tetap jalan
+    const DEACTIVATE_NOTE = 'Token mati dan siswa tidak bisa login baru. Siswa yang sedang mengerjakan tetap bisa menyelesaikan sampai waktunya habis. Jadwal tetap ada dan bisa diaktifkan lagi.';
+    async function deactivateExam(id, subject) {
+      const ok = await cbtConfirm({ title: `Matikan ujian ${subject}?`, message: DEACTIVATE_NOTE, confirmText: 'Ya, matikan', tone: 'danger' });
+      if (!ok) return;
+      const res = await fetch(`/api/operator/exams/${id}/deactivate`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      loadOverview();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian', 'warning');
+      cbtAlert(`Ujian ${subject} dimatikan.`, 'success');
+    }
+
+    async function deactivateSession(date, session, active) {
+      const ok = await cbtConfirm({ title: `Matikan semua ujian ${session}?`, message: `${formatHariTanggal(date)} · ${active} ujian aktif.\n${DEACTIVATE_NOTE}`, confirmText: 'Ya, matikan semua', tone: 'danger' });
+      if (!ok) return;
+      const res = await fetch('/api/operator/exams/deactivate-session', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ exam_date: date, session_name: session })
+      });
+      const data = await res.json();
+      loadOverview();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian sesi ini', 'warning');
+      cbtAlert(`${data.deactivated.length} ujian di ${session} dimatikan.`, 'success');
+    }
+
+    async function deactivateAllExams() {
+      const ok = await cbtConfirm({ title: 'Matikan semua token ujian?', message: `Semua ujian yang sedang aktif dimatikan.\n${DEACTIVATE_NOTE}`, confirmText: 'Ya, matikan semua', tone: 'danger' });
+      if (!ok) return;
+      const res = await fetch('/api/operator/exams/deactivate-all', { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      loadOverview();
+      if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan token', 'warning');
+      cbtAlert(data.deactivated ? `${data.deactivated} ujian dimatikan. Semua token mati.` : 'Tidak ada ujian yang sedang aktif.', 'success');
     }
 
     async function activateSession(date, session, total) {

@@ -1366,6 +1366,29 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json(activateExamPackage(targetExam));
   });
 
+  // Matikan ujian secara manual (seperti mati otomatis jam 14.00): token mati dan login baru ditolak,
+  // jadwal tetap ada dan bisa diaktifkan lagi; siswa yang sedang mengerjakan tetap sampai waktunya habis.
+  app.post('/api/operator/exams/:id/deactivate', requireStaffAuth(['operator']), (req, res) => {
+    const exam = db.prepare('SELECT id FROM exams WHERE id = ?').get(Number(req.params.id));
+    if (!exam) return res.status(404).json({ error: 'Ujian tidak ditemukan' });
+    db.prepare('UPDATE exams SET is_active = 0 WHERE id = ?').run(exam.id);
+    res.json({ ok: true, deactivated: [exam.id] });
+  });
+
+  app.post('/api/operator/exams/deactivate-session', requireStaffAuth(['operator']), (req, res) => {
+    const examDate = String((req.body && req.body.exam_date) || '').trim();
+    const sessionName = String((req.body && req.body.session_name) || '').trim();
+    const ids = db.prepare('SELECT id FROM exams WHERE is_active = 1 AND exam_date = ? AND session_name = ?').all(examDate, sessionName).map(r => r.id);
+    const off = db.prepare('UPDATE exams SET is_active = 0 WHERE id = ?');
+    db.transaction(() => ids.forEach(id => off.run(id)))();
+    res.json({ ok: true, deactivated: ids });
+  });
+
+  app.post('/api/operator/exams/deactivate-all', requireStaffAuth(['operator']), (req, res) => {
+    const changes = db.prepare('UPDATE exams SET is_active = 0 WHERE is_active = 1').run().changes;
+    res.json({ ok: true, deactivated: changes });
+  });
+
   // Hari ujian: aktifkan sekaligus semua jadwal pada tanggal + sesi yang sama
   app.post('/api/operator/exams/activate-session', requireStaffAuth(['operator']), (req, res) => {
     const examDate = String((req.body && req.body.exam_date) || '').trim();

@@ -1129,3 +1129,10 @@
 .ui-v2 .auto-off-field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--slate); white-space: nowrap; }
 .ui-v2 .auto-off-field .icon { width: 15px; height: 15px; }
 .ui-v2 .auto-off-field select { width: auto; }
+
+
+/* Tombol matikan semua token di kartu Token */
+.ui-v2 .token-off-btn { margin-top: 10px; align-self: flex-start; }
+.ui-v2 .session-card-head { flex-wrap: wrap; }
+.ui-v2 .session-card-title { min-width: 120px; }
+.ui-v2 .session-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }

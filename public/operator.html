@@ -53,7 +53,8 @@
 
   <div class="app-shell">
     <aside class="sidebar">
-      <button class="nav-btn active" onclick="switchTab('tab-dashboard', this)" data-short="Pantau"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-dashboard"></use></svg></span><span>Pantauan & token</span></button>
+      <button class="nav-btn active" onclick="switchTab('tab-dashboard', this)" data-short="Pantau"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-dashboard"></use></svg></span><span>Pantauan ujian</span></button>
+      <button class="nav-btn" onclick="switchTab('tab-tools', this)" data-short="Token"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-database"></use></svg></span><span>Token, QR &amp; backup</span></button>
       <button class="nav-btn" onclick="switchTab('tab-chats', this)" data-short="Terkunci"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-lock"></use></svg><span id="chatNavBadge" class="nav-badge" style="display:none;">0</span></span><span>Siswa terkunci</span></button>
       <button class="nav-btn" onclick="switchTab('tab-print', this)" data-short="Cetak"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-printer"></use></svg></span><span>Cetak dokumen</span></button>
       <button class="nav-btn" onclick="switchTab('tab-students', this)" data-short="Siswa"><span class="nav-icon" aria-hidden="true"><svg class="icon"><use href="#i-users"></use></svg></span><span>Data siswa & kelas</span></button>
@@ -74,19 +75,9 @@
     <script src="/sidebar.js"></script>
 
     <main class="main-content">
-      <!-- TAB 1: DASHBOARD & TOKEN -->
+      <!-- TAB 1: PANTAUAN UJIAN (BERSIH TANPA TOKEN, QR & BACKUP) -->
       <section id="tab-dashboard" class="tab-pane">
         <div class="stats-grid">
-          <div class="stat-card token-board">
-            <div class="stat-label">Token ujian</div>
-            <div class="token-row">
-              <div class="token-value" id="statToken">-</div>
-              <button class="btn btn-sm btn-on-board" id="btnRefreshToken" onclick="refreshToken()"><svg class="icon"><use href="#i-refresh"></use></svg>Acak sekarang</button>
-            </div>
-            <button class="btn btn-sm btn-on-board token-off-btn" id="btnDeactivateAll" onclick="deactivateAllExams()" title="Semua ujian aktif dimatikan; siswa yang sedang mengerjakan tetap sampai waktunya habis"><svg class="icon"><use href="#i-x"></use></svg>Matikan semua token</button>
-            <div class="token-meta"><svg class="icon"><use href="#i-clock"></use></svg><span id="statTokenTimer">Berganti otomatis tiap 15 menit</span></div>
-            <div class="token-exam" id="statExamTitle">Memuat jadwal aktif...</div>
-          </div>
           <div class="stat-card">
             <div class="stat-label">Peserta terdaftar</div>
             <div class="stat-value" id="statTotalStudents">0</div>
@@ -104,6 +95,83 @@
           </div>
         </div>
 
+        <div id="activeExamZeroWarning" class="notice notice-danger alert-banner" style="display:none;">
+          <svg class="icon"><use href="#i-alert"></use></svg>
+          <div class="notice-body">
+            <div class="notice-title">Paket ujian aktif belum berisi soal</div>
+            <div>Paket <b id="warnExamSubject">-</b> masih 0 soal, jadi siswa yang login belum bisa mengerjakan.</div>
+          </div>
+          <button class="btn btn-sm btn-red" onclick="switchTab('tab-exams', document.querySelector(&quot;.nav-btn[onclick*='tab-exams']&quot;))">Buka jadwal ujian</button>
+        </div>
+
+        <!-- STATISTIK LOGIN PER SESI (DONAT) -->
+        <div class="card" id="loginStatsCard">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Siswa login per sesi</div>
+              <p class="card-sub">Peserta yang sudah login di aplikasi ini dibanding jumlah peserta jadwal. Siswa yang ujian lewat SMANTRI CBT terhitung belum login.</p>
+            </div>
+            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="loadOverview()" aria-label="Tanggal ujian"></select>
+          </div>
+          <div id="loginStatsGrid" class="login-stats-grid"></div>
+        </div>
+
+        <!-- PEMANTAUAN SELURUH RUANG -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Pantauan langsung seluruh ruang</div>
+              <p class="card-sub">Nilai PG sementara hanya tampil di panel operator & guru, tidak di HP siswa</p>
+            </div>
+            <div class="row">
+              <select id="monExamFilter" class="input input-sm" style="max-width:280px;" onchange="loadOverview()">
+                <option value="ALL">Semua ujian / sesi</option>
+              </select>
+              <select id="monClassFilter" class="input input-sm" style="width:auto;" onchange="renderMonitoringTable()">
+                <option value="ALL">Semua kelas</option>
+              </select>
+              <input id="monSearch" class="input input-sm search-box" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / NISN" oninput="renderMonitoringTable()" aria-label="Cari siswa">
+              <button class="btn btn-sm btn-outline" onclick="loadOverview()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
+              <button class="btn btn-sm btn-soft" onclick="exportActiveExamExcel()"><svg class="icon"><use href="#i-sheet"></use></svg>Ekspor nilai PG (.xlsx)</button>
+              <button class="btn btn-sm btn-soft" onclick="printActiveExamScores()"><svg class="icon"><use href="#i-printer"></use></svg>Cetak nilai</button>
+            </div>
+          </div>
+          <!-- Tab sesi: siswa dikelompokkan per tanggal + sesi -->
+          <div id="monSessionTabs" class="mon-tabs" role="tablist" aria-label="Pilih sesi"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>No. peserta</th>
+                  <th>Nama siswa</th>
+                  <th>Kelas / ruang</th>
+                  <th>Status</th>
+                  <th>Progres PG</th>
+                  <th>Pelanggaran</th>
+                  <th>Skor PG</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="monitoringBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- TAB: TOKEN, QR & BACKUP (TERPISAH DARI PANTAUAN LANGSUNG) -->
+      <section id="tab-tools" class="tab-pane" style="display:none;">
+        <div class="stat-card token-board" style="margin-bottom:16px;">
+          <div class="stat-label">Token ujian</div>
+          <div class="token-row">
+            <div class="token-value" id="statToken">-</div>
+            <button class="btn btn-sm btn-on-board" id="btnRefreshToken" onclick="refreshToken()"><svg class="icon"><use href="#i-refresh"></use></svg>Acak sekarang</button>
+          </div>
+          <button class="btn btn-sm btn-on-board token-off-btn" id="btnDeactivateAll" onclick="deactivateAllExams()" title="Semua ujian aktif dimatikan; siswa yang sedang mengerjakan tetap sampai waktunya habis"><svg class="icon"><use href="#i-x"></use></svg>Matikan semua token</button>
+          <div class="token-meta"><svg class="icon"><use href="#i-clock"></use></svg><span id="statTokenTimer">Berganti otomatis tiap 15 menit</span></div>
+          <div class="token-exam" id="statExamTitle">Memuat jadwal aktif...</div>
+        </div>
+
         <!-- BACKUP DATABASE -->
         <div class="card" id="backupCard">
           <div class="row-between">
@@ -118,6 +186,7 @@
             <button class="btn btn-outline" id="btnBackupDownload" onclick="downloadBackup()"><svg class="icon"><use href="#i-download"></use></svg>Unduh backup</button>
           </div>
         </div>
+
         <!-- QR CODE UJIAN & ALAMAT SERVER -->
         <div class="card">
           <div class="qr-panel">
@@ -207,69 +276,6 @@
             </div>
           </div>
         </div>
-
-        <div id="activeExamZeroWarning" class="notice notice-danger alert-banner" style="display:none;">
-          <svg class="icon"><use href="#i-alert"></use></svg>
-          <div class="notice-body">
-            <div class="notice-title">Paket ujian aktif belum berisi soal</div>
-            <div>Paket <b id="warnExamSubject">-</b> masih 0 soal, jadi siswa yang login belum bisa mengerjakan.</div>
-          </div>
-          <button class="btn btn-sm btn-red" onclick="switchTab('tab-exams', document.querySelector(&quot;.nav-btn[onclick*='tab-exams']&quot;))">Buka jadwal ujian</button>
-        </div>
-
-        <!-- STATISTIK LOGIN PER SESI (DONAT) -->
-        <div class="card" id="loginStatsCard">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Siswa login per sesi</div>
-              <p class="card-sub">Peserta yang sudah login di aplikasi ini dibanding jumlah peserta jadwal. Siswa yang ujian lewat SMANTRI CBT terhitung belum login.</p>
-            </div>
-            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="loadOverview()" aria-label="Tanggal ujian"></select>
-          </div>
-          <div id="loginStatsGrid" class="login-stats-grid"></div>
-        </div>
-
-        <!-- PEMANTAUAN SELURUH RUANG -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Pantauan langsung seluruh ruang</div>
-              <p class="card-sub">Nilai PG sementara hanya tampil di panel operator & guru, tidak di HP siswa</p>
-            </div>
-            <div class="row">
-              <select id="monExamFilter" class="input input-sm" style="max-width:280px;" onchange="loadOverview()">
-                <option value="ALL">Semua ujian / sesi</option>
-              </select>
-              <select id="monClassFilter" class="input input-sm" style="width:auto;" onchange="renderMonitoringTable()">
-                <option value="ALL">Semua kelas</option>
-              </select>
-              <input id="monSearch" class="input input-sm search-box" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / NISN" oninput="renderMonitoringTable()" aria-label="Cari siswa">
-              <button class="btn btn-sm btn-outline" onclick="loadOverview()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
-              <button class="btn btn-sm btn-soft" onclick="exportActiveExamExcel()"><svg class="icon"><use href="#i-sheet"></use></svg>Ekspor nilai PG (.xlsx)</button>
-              <button class="btn btn-sm btn-soft" onclick="printActiveExamScores()"><svg class="icon"><use href="#i-printer"></use></svg>Cetak nilai</button>
-            </div>
-          </div>
-          <!-- Tab sesi: siswa dikelompokkan per tanggal + sesi -->
-          <div id="monSessionTabs" class="mon-tabs" role="tablist" aria-label="Pilih sesi"></div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>No. peserta</th>
-                  <th>Nama siswa</th>
-                  <th>Kelas / ruang</th>
-                  <th>Status</th>
-                  <th>Progres PG</th>
-                  <th>Pelanggaran</th>
-                  <th>Skor PG</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody id="monitoringBody"></tbody>
-            </table>
-          </div>
-        </div>
-
       </section>
 
       <!-- TAB 2: PUSAT CETAK DOKUMEN ADMINISTRASI UJIAN -->
@@ -1017,7 +1023,7 @@
       if (btn) btn.classList.add('active');
       if (tabId === 'tab-print') loadPrintData();
       if (tabId === 'tab-chats') { renderChatList(); pollChats(); }
-      if (tabId === 'tab-dashboard') loadOverview();
+      if (tabId === 'tab-dashboard' || tabId === 'tab-tools') loadOverview();
       const staffRole = { 'tab-staff-guru': 'guru', 'tab-staff-pengawas': 'pengawas', 'tab-staff-operator': 'operator' }[tabId];
       if (staffRole) placeStaffForms(staffRole);
     }

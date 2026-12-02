@@ -1568,10 +1568,27 @@ tr:last-child td {
   cursor: pointer;
 }
 
-/* Font Sizing */
-.q-font-sm .q-body-text { font-size: 13.5px !important; }
-.q-font-md .q-body-text { font-size: 15.5px !important; }
-.q-font-lg .q-body-text { font-size: 18px !important; }
+/* Font Sizing (soal & pilihan jawaban ikut membesar) */
+.q-opt-text { line-height: 1.55; }
+.q-font-sm .q-body-text { font-size: 15px !important; }
+.q-font-sm .q-opt-text  { font-size: 14.5px !important; }
+.q-font-md .q-body-text { font-size: 17px !important; }
+.q-font-md .q-opt-text  { font-size: 16px !important; }
+.q-font-lg .q-body-text { font-size: 19.5px !important; }
+.q-font-lg .q-opt-text  { font-size: 18px !important; }
+.q-font-xl .q-body-text { font-size: 22px !important; }
+.q-font-xl .q-opt-text  { font-size: 20px !important; }
+
+@media (max-width: 640px) {
+  .q-font-sm .q-body-text { font-size: 15.5px !important; }
+  .q-font-sm .q-opt-text  { font-size: 15px !important; }
+  .q-font-md .q-body-text { font-size: 17.5px !important; }
+  .q-font-md .q-opt-text  { font-size: 16.5px !important; }
+  .q-font-lg .q-body-text { font-size: 20px !important; }
+  .q-font-lg .q-opt-text  { font-size: 18.5px !important; }
+  .q-font-xl .q-body-text { font-size: 23px !important; }
+  .q-font-xl .q-opt-text  { font-size: 21px !important; }
+}
 
 /* Overlay Peringatan Keluar Layar & Reverify Token */
 .locked-screen {
@@ -2117,7 +2134,67 @@ tr:last-child td {
 }
 
 /* Gambar opsi jawaban PG (mis. tabel persamaan akuntansi) */
-.opt-img { display: block; max-width: 100%; max-height: 260px; height: auto; margin-top: 6px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; }
+.q-img {
+  display: block;
+  max-width: 100%;
+  min-width: min(360px, 100%);
+  height: auto;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  cursor: zoom-in;
+}
+.opt-img {
+  display: block;
+  max-width: 100%;
+  min-width: min(180px, 100%);
+  max-height: 320px;
+  height: auto;
+  margin-top: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  cursor: zoom-in;
+}
+@media (max-width: 640px) {
+  .q-img { width: 100%; min-width: 0; }
+  .opt-img { min-width: min(220px, 100%); max-height: 360px; }
+}
+.img-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.88);
+  z-index: 300;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.img-zoom-overlay img {
+  max-width: 100%;
+  max-height: 86vh;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.img-zoom-close {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  background: #ffffff;
+  color: #0f172a;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
 
 
 /* Popup terkunci (keluar 3 kali) dengan chat operator */

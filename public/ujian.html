@@ -466,6 +466,12 @@
     </div>
   </div>
 
+  <!-- OVERLAY PERBESAR GAMBAR SOAL (KETUK GAMBAR UNTUK ZOOM) -->
+  <div id="imageZoomOverlay" class="img-zoom-overlay" style="display:none;" onclick="closeImageZoom()">
+    <button type="button" class="img-zoom-close" aria-label="Tutup pratinjau gambar" onclick="closeImageZoom()">✕ Tutup</button>
+    <img id="imageZoomTarget" src="" alt="Perbesaran gambar soal" onclick="event.stopPropagation()">
+  </div>
+
   <!-- OVERLAY REVERIFY TOKEN -->
   <div id="reverifyTokenOverlay" class="locked-screen" style="display:none;">
     <div class="locked-modal-card">
@@ -596,7 +602,13 @@
     let timerInterval = null;
     let pollStatusInterval = null;
     let examActive = false;
-    let currentFontScale = 'md';
+    let currentFontScale = (function () {
+      try {
+        const saved = localStorage.getItem('cbt_ujian_font_scale');
+        if (['sm', 'md', 'lg', 'xl'].includes(saved)) return saved;
+      } catch (e) {}
+      return 'md';
+    })();
 
     // Helper navigasi antar layar
     function showScreen(screenId) {
@@ -959,19 +971,40 @@
       }
     }
 
-    // Ubah Ukuran Font Soal (Q- / Q+)
+    // Ubah Ukuran Font Soal & Pilihan Jawaban (Q- / Q+)
     function changeFontSize(delta) {
-      const scales = ['sm', 'md', 'lg'];
+      const scales = ['sm', 'md', 'lg', 'xl'];
       let idx = scales.indexOf(currentFontScale) + delta;
       if (idx < 0) idx = 0;
       if (idx >= scales.length) idx = scales.length - 1;
       currentFontScale = scales[idx];
+      try { localStorage.setItem('cbt_ujian_font_scale', currentFontScale); } catch (e) {}
       const card = document.getElementById('activeQuestionCard');
       if (card) {
-        card.classList.remove('q-font-sm', 'q-font-md', 'q-font-lg');
+        card.classList.remove('q-font-sm', 'q-font-md', 'q-font-lg', 'q-font-xl');
         card.classList.add('q-font-' + currentFontScale);
       }
     }
+
+    // Ketuk gambar soal / opsi untuk memperbesar layar penuh
+    function openImageZoom(src) {
+      if (!src) return;
+      const overlay = document.getElementById('imageZoomOverlay');
+      const img = document.getElementById('imageZoomTarget');
+      if (!overlay || !img) return;
+      img.src = src;
+      overlay.style.display = 'flex';
+    }
+    function closeImageZoom() {
+      const overlay = document.getElementById('imageZoomOverlay');
+      if (overlay) overlay.style.display = 'none';
+    }
+    document.getElementById('activeQuestionCard')?.addEventListener('click', (e) => {
+      const img = e.target && e.target.closest && e.target.closest('.q-img, .opt-img');
+      if (!img) return;
+      e.stopPropagation();
+      openImageZoom(img.getAttribute('src'));
+    }, true);
 
     // Drawer Daftar Soal
     function toggleDaftarSoal(show) {
@@ -1057,7 +1090,7 @@
             <audio controls preload="metadata" controlsList="nodownload" src="${esc(q.audio_data)}" style="width:100%;height:36px;"></audio>
           </div>
         ` : ''}
-        ${q.image_data ? `<img src="${esc(q.image_data)}" style="max-width:100%;border-radius:8px;margin-bottom:14px;border:1px solid #e2e8f0;display:block;">` : ''}
+        ${q.image_data ? `<img class="q-img" src="${esc(q.image_data)}" alt="Gambar soal ${displayNumber(q)}">` : ''}
       `;
 
       if (q.type === 'ESAI') {
@@ -1098,7 +1131,7 @@
                 <div class="exambppp-radio-circle">
                   <div class="exambppp-radio-dot"></div>
                 </div>
-                <div style="flex:1;font-size:14px;color:#1e293b;line-height:1.5;">
+                <div class="q-opt-text" style="flex:1;color:#1e293b;">
                   <b style="color:#172033;margin-right:6px;">${letter}.</b> ${renderOptionHtml(text, optionImage(q, letter))}
                 </div>
               </div>

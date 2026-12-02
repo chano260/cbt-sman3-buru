@@ -554,7 +554,7 @@ function computeLoginStats(db, requestedDate) {
   return { date, dates, sessions };
 }
 
-function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enforceDefaultPasswordChange = true } = {}) {
+function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enforceDefaultPasswordChange = true, allowLocalWebhookForTest = false } = {}) {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -1493,7 +1493,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   });
 
   // ==================== SINKRONISASI GOOGLE SPREADSHEET (APPS SCRIPT WEBHOOK) ====================
-  const allowLocalWebhook = Boolean(options.allowLocalWebhookForTest);
+  const allowLocalWebhook = Boolean(allowLocalWebhookForTest);
   function isValidSheetsWebhook(raw) {
     const u = String(raw || '').trim();
     if (!u) return true; // kosong = nonaktifkan

@@ -1081,6 +1081,11 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       loginStats: computeLoginStats(db, String(req.query.stats_date || '')),
       today,
       autoOffTime: getAutoOffTime(db),
+      sheetsSync: {
+        url: getSetting('sheets_webhook_url') || '',
+        autoSync: getSetting('sheets_auto_sync') === '1',
+        lastSync: getSetting('sheets_last_sync') || ''
+      },
       pgCount,
       esaiCount
     });
@@ -1485,6 +1490,123 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     });
     const finishedSessions = tx();
     res.json({ ok: true, id: examId, finishedSessions });
+  });
+
+  // ==================== SINKRONISASI GOOGLE SPREADSHEET (APPS SCRIPT WEBHOOK) ====================
+  const allowLocalWebhook = Boolean(options.allowLocalWebhookForTest);
+  function isValidSheetsWebhook(raw) {
+    const u = String(raw || '').trim();
+    if (!u) return true; // kosong = nonaktifkan
+    if (/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/i.test(u)) return true;
+    if (allowLocalWebhook && /^http:\/\/127\.0\.0\.1:\d+\//.test(u)) return true;
+    return false;
+  }
+
+  function buildSheetsPayloadForExams(examIds) {
+    const statusLabel = (st) => st === 'FINISHED' ? 'Selesai' : st === 'WORKING' ? 'Mengerjakan' : st === 'LOCKED' ? 'Terkunci' : 'Belum login';
+    const sheets = [];
+    for (const id of examIds) {
+      const data = calculateExamScores(db, id);
+      if (!data.exam) continue;
+      const logged = loggedInOnly(data.scores);
+      if (!logged.length) continue;
+      const rows = [
+        ['No', 'No. Peserta', 'NISN', 'Nama Lengkap', 'Kelas', 'Ruang', 'Status', 'Benar PG', 'Salah PG', 'Nilai PG', 'Sumber'],
+        ...logged.map((s, idx) => [
+          idx + 1,
+          s.exam_number || '',
+          s.nisn || '',
+          s.full_name || '',
+          s.class_name || '',
+          s.room || '',
+          statusLabel(s.status),
+          s.correct_pg,
+          s.wrong_pg,
+          s.score,
+          'Aplikasi CBT'
+        ])
+      ];
+      const rawName = `CBT - ${data.exam.subject || 'Ujian'}${data.exam.class_target && data.exam.class_target !== 'Semua Kelas' ? ` (${data.exam.class_target})` : ''}`;
+      // Nama tab Google Sheets maks 100 karakter & tanpa karakter terlarang : \ / ? * [ ]
+      const sheetName = rawName.replace(/[:\\/?*\[\]]/g, '-').slice(0, 95);
+      sheets.push({
+        examId: data.exam.id,
+        sheetName,
+        subject: data.exam.subject || '-',
+        examTitle: data.exam.title || '-',
+        examDate: data.exam.exam_date || '-',
+        sessionName: data.exam.session_name || '-',
+        pgCount: data.pgCount || 0,
+        rows
+      });
+    }
+    return { school: 'SMA Negeri 3 Buru', syncedAt: new Date().toISOString(), sheets };
+  }
+
+  async function pushExamsToGoogleSheets(examIds) {
+    const url = (getSetting('sheets_webhook_url') || '').trim();
+    if (!url) throw new Error('URL Google Apps Script belum diatur di menu Token, QR & backup.');
+    if (!isValidSheetsWebhook(url)) throw new Error('URL Webhook Google Apps Script tidak valid.');
+    const payload = buildSheetsPayloadForExams(examIds);
+    if (!payload.sheets.length) {
+      return { ok: true, syncedSheets: 0, totalRows: 0, syncedAt: payload.syncedAt, message: 'Belum ada nilai siswa yang login untuk disinkronkan.' };
+    }
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`Google Spreadsheet menolak permintaan (HTTP ${resp.status})${txt ? ': ' + txt.slice(0, 120) : ''}`);
+    }
+    setSetting('sheets_last_sync', payload.syncedAt);
+    const totalRows = payload.sheets.reduce((sum, sh) => sum + Math.max(0, sh.rows.length - 1), 0);
+    return { ok: true, syncedSheets: payload.sheets.length, totalRows, syncedAt: payload.syncedAt };
+  }
+
+  const sheetsAutoTimers = new Map();
+  function scheduleAutoSheetsSync(examId) {
+    if (getSetting('sheets_auto_sync') !== '1' || !(getSetting('sheets_webhook_url') || '').trim()) return;
+    if (sheetsAutoTimers.has(examId)) clearTimeout(sheetsAutoTimers.get(examId));
+    const t = setTimeout(() => {
+      sheetsAutoTimers.delete(examId);
+      pushExamsToGoogleSheets([examId]).catch(() => {});
+    }, 5000);
+    if (typeof t.unref === 'function') t.unref();
+    sheetsAutoTimers.set(examId, t);
+  }
+
+  app.post('/api/operator/sheets-config', requireStaffAuth(['operator']), (req, res) => {
+    const url = String((req.body && req.body.url) || '').trim();
+    const autoSync = Boolean(req.body && req.body.autoSync);
+    if (!isValidSheetsWebhook(url)) {
+      return res.status(400).json({ error: 'URL harus berupa Web App Google Apps Script (https://script.google.com/macros/s/.../exec).' });
+    }
+    setSetting('sheets_webhook_url', url);
+    setSetting('sheets_auto_sync', autoSync ? '1' : '0');
+    res.json({ ok: true, url, autoSync });
+  });
+
+  app.post('/api/operator/sheets-sync', requireStaffAuth(['operator']), async (req, res) => {
+    const body = req.body || {};
+    let examIds = [];
+    if (body.examId) {
+      examIds = [Number(body.examId)];
+    } else if (body.exam_date && body.session_name) {
+      examIds = db.prepare('SELECT id FROM exams WHERE exam_date = ? AND session_name = ? ORDER BY subject ASC')
+        .all(String(body.exam_date), String(body.session_name)).map(r => r.id);
+    } else {
+      examIds = db.prepare('SELECT DISTINCT exam_id AS id FROM exam_sessions ORDER BY exam_id ASC').all().map(r => r.id);
+    }
+    try {
+      const result = await pushExamsToGoogleSheets(examIds);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: err.message || 'Gagal menyinkronkan ke Google Spreadsheet.' });
+    }
   });
 
   // Selesaikan seluruh sesi siswa yang masih mengerjakan / terkunci pada satu sesi ujian (tanggal + nama sesi)
@@ -3181,6 +3303,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
     const finishedAt = new Date().toISOString();
     db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, finish_reason = 'SUBMIT' WHERE id = ?").run(finishedAt, session.id);
+    scheduleAutoSheetsSync(session.exam_id);
 
     res.json({
       status: 'FINISHED',

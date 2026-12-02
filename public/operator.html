@@ -276,6 +276,47 @@
             </div>
           </div>
         </div>
+
+        <!-- SINKRONISASI GOOGLE SPREADSHEET (GABUNG NILAI CBT + GOOGLE FORMULIR) -->
+        <div class="card" id="sheetsSyncCard">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Sinkronisasi Google Spreadsheet</div>
+              <p class="card-sub">Kirim nilai PG dari aplikasi CBT langsung ke Google Spreadsheet (1 tab per mata pelajaran) agar mudah digabung dengan nilai dari Google Formulir.</p>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm btn-outline" type="button" onclick="copySheetsAppsScript()"><svg class="icon"><use href="#i-file"></use></svg>Salin kode Apps Script</button>
+              <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllSheets" onclick="syncAllToSheets()"><svg class="icon"><use href="#i-sheet"></use></svg>Sinkronkan semua nilai</button>
+            </div>
+          </div>
+          <div class="form-grid" style="margin-bottom:8px;">
+            <div class="form-group">
+              <label for="inpSheetsUrl">URL Web App Google Apps Script</label>
+              <div class="settings-row">
+                <input id="inpSheetsUrl" class="input input-sm" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
+                <button class="btn btn-primary btn-sm nowrap" type="button" onclick="saveSheetsConfig()"><svg class="icon"><use href="#i-save"></use></svg>Simpan</button>
+              </div>
+              <div class="hint" id="sheetsStatusText">Belum terhubung. Tempel URL Web App dari Google Spreadsheet rekap sekolah.</div>
+            </div>
+            <div class="form-group">
+              <label class="field-label">Mode sinkronisasi</label>
+              <label class="check-row" style="align-items:center;">
+                <input type="checkbox" id="chkSheetsAutoSync" onchange="saveSheetsConfig()">
+                <span><b>Sinkron otomatis</b> setiap siswa klik Selesai Ujian (nilai tetap aman di server lokal bila internet lambat).</span>
+              </label>
+              <div id="sheetsSavedMsg" class="saved-msg">Pengaturan Google Spreadsheet tersimpan</div>
+            </div>
+          </div>
+          <details style="margin-top:6px;font-size:12.5px;color:var(--slate);">
+            <summary style="cursor:pointer;font-weight:600;color:var(--primary);">Cara pasang di Google Spreadsheet (1 menit, gratis, sekali pasang)</summary>
+            <ol style="margin:8px 0 8px 18px;line-height:1.6;">
+              <li>Buka Google Spreadsheet rekap nilai Anda → klik menu <b>Ekstensi</b> → <b>Apps Script</b>.</li>
+              <li>Hapus isi lama, klik tombol <b>Salin kode Apps Script</b> di atas, lalu tempel di editor dan simpan (<b>Ctrl + S</b>).</li>
+              <li>Klik <b>Terapkan (Deploy)</b> → <b>Deployment baru</b> → pilih jenis <b>Aplikasi web</b> → ubah <i>Yang memiliki akses</i> menjadi <b>Siapa saja</b> → klik <b>Terapkan</b>.</li>
+              <li>Salin <b>URL Aplikasi web</b> (<code>https://script.google.com/macros/s/.../exec</code>), tempel di kolom di atas, lalu klik <b>Simpan</b>.</li>
+            </ol>
+          </details>
+        </div>
       </section>
 
       <!-- TAB 2: PUSAT CETAK DOKUMEN ADMINISTRASI UJIAN -->
@@ -1298,6 +1339,23 @@
       currentMonitoringList = data.monitoring || [];
       const autoOff = document.getElementById('autoOffTime');
       if (autoOff && document.activeElement !== autoOff && typeof data.autoOffTime === 'string') autoOff.value = data.autoOffTime;
+      if (data.sheetsSync) {
+        const inpSh = document.getElementById('inpSheetsUrl');
+        const chkSh = document.getElementById('chkSheetsAutoSync');
+        const stSh = document.getElementById('sheetsStatusText');
+        if (inpSh && document.activeElement !== inpSh) inpSh.value = data.sheetsSync.url || '';
+        if (chkSh) chkSh.checked = Boolean(data.sheetsSync.autoSync);
+        if (stSh) {
+          if (!data.sheetsSync.url) {
+            stSh.textContent = 'Belum terhubung. Tempel URL Web App dari Google Spreadsheet rekap sekolah.';
+          } else if (data.sheetsSync.lastSync) {
+            const d = new Date(data.sheetsSync.lastSync);
+            stSh.textContent = `Terhubung · Sinkron terakhir: ${isNaN(d) ? data.sheetsSync.lastSync : d.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}`;
+          } else {
+            stSh.textContent = 'Terhubung · Klik "Sinkronkan semua nilai" untuk mengirim data sekarang.';
+          }
+        }
+      }
       renderLoginStats(data.loginStats);
       renderMonitoringTable();
 
@@ -1649,7 +1707,7 @@
           ? `<button type="button" class="btn btn-xs btn-primary" onclick="finishMonitoringSession('${escJs(g.date)}', '${escJs(g.session)}', ${unfinished})">✓ Selesaikan semua (${unfinished})</button>`
           : `<span class="badge badge-finished">✓ Semua selesai</span>`;
         const printSessionBtn = g.date && g.session
-          ? `<button type="button" class="btn btn-xs btn-outline" onclick="printSessionScores('${escJs(g.date)}', '${escJs(g.session)}')">${cbtIcon('printer')}Cetak nilai sesi ini</button>`
+          ? `<button type="button" class="btn btn-xs btn-outline" onclick="printSessionScores('${escJs(g.date)}', '${escJs(g.session)}')">${cbtIcon('printer')}Cetak nilai sesi ini</button><button type="button" class="btn btn-xs btn-outline" onclick="syncSessionToSheets('${escJs(g.date)}', '${escJs(g.session)}')">${cbtIcon('sheet')}Sinkron Sheets</button>`
           : '';
         return `
           <tr class="mon-group-row"><td colspan="8">
@@ -2034,6 +2092,88 @@
       pendingPrintExamId = `SESSION|${date}|${session}`;
       currentPrintScores = null;
       switchTab('tab-print', printBtn);
+    }
+
+    const GOOGLE_SHEETS_APPS_SCRIPT = `function doPost(e) {
+  var data = JSON.parse(e.postData.contents || '{}');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheets = data.sheets || [];
+  sheets.forEach(function(item) {
+    var name = String(item.sheetName || 'Nilai CBT').slice(0, 95);
+    var sh = ss.getSheetByName(name) || ss.insertSheet(name);
+    sh.clearContents();
+    if (item.rows && item.rows.length) {
+      sh.getRange(1, 1, item.rows.length, item.rows[0].length).setValues(item.rows);
+      sh.getRange(1, 1, 1, item.rows[0].length).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+  });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: sheets.length }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+
+    function copySheetsAppsScript() {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(GOOGLE_SHEETS_APPS_SCRIPT)
+          .then(() => cbtAlert('Kode Google Apps Script berhasil disalin. Tempel di menu Ekstensi → Apps Script pada Google Spreadsheet Anda.', 'success'))
+          .catch(() => cbtAlert(GOOGLE_SHEETS_APPS_SCRIPT));
+      } else {
+        cbtAlert(GOOGLE_SHEETS_APPS_SCRIPT);
+      }
+    }
+
+    async function saveSheetsConfig() {
+      const url = (document.getElementById('inpSheetsUrl')?.value || '').trim();
+      const autoSync = Boolean(document.getElementById('chkSheetsAutoSync')?.checked);
+      const res = await fetch('/api/operator/sheets-config', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ url, autoSync })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyimpan pengaturan Google Spreadsheet.');
+      const msg = document.getElementById('sheetsSavedMsg');
+      if (msg) { msg.style.display = 'block'; setTimeout(() => { msg.style.display = 'none'; }, 2600); }
+      loadOverview();
+    }
+
+    async function runSheetsSync(payload, label) {
+      const btn = document.getElementById('btnSyncAllSheets');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/operator/sheets-sync', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          cbtAlert(data.error || 'Gagal mengirim nilai ke Google Spreadsheet.');
+          return;
+        }
+        if (data.syncedSheets === 0) {
+          cbtAlert(data.message || `Belum ada nilai siswa yang login untuk ${label}.`);
+        } else {
+          cbtAlert(`Berhasil menyinkronkan ${data.syncedSheets} tab mata pelajaran (${data.totalRows} nilai siswa) ke Google Spreadsheet.`, 'success');
+        }
+        loadOverview();
+      } catch (err) {
+        cbtAlert('Gagal menghubungi server: ' + err.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function syncAllToSheets() {
+      runSheetsSync({ all: true }, 'semua ujian');
+    }
+
+    function syncSessionToSheets(date, session) {
+      if (!currentOverview || !currentOverview.sheetsSync || !currentOverview.sheetsSync.url) {
+        cbtAlert('Atur dulu URL Google Apps Script di menu "Token, QR & backup" → Sinkronisasi Google Spreadsheet.');
+        return;
+      }
+      runSheetsSync({ exam_date: date, session_name: session }, `${session} (${date})`);
     }
 
     function printActiveExamScores() {

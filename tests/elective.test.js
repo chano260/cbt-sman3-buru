@@ -51,10 +51,25 @@ test('mapel pilihan: dua jadwal pilihan untuk kelas yang sama aktif bersamaan, s
   assert.equal((await json(studentLogin(a))).exam.subject, 'Fisika');
   assert.equal((await json(studentLogin(b))).exam.subject, 'Biologi', 'huruf besar-kecil tidak masalah');
 
-  // Siswa tanpa mapel pilihan yang cocok tidak ditebak
+  // Siswa tanpa mapel pilihan yang cocok tidak ditebak (tanpa allowElectivePick)
   const r = await studentLogin(c);
   assert.equal(r.status, 404);
   assert.match((await r.json()).error, /Mapel pilihan/);
+
+  // Dengan allowElectivePick (alur halaman biodata ujian.html), siswa bisa memilih sendiri 1 mapel pilihan aktif
+  const pickRes = await json(post('/api/ujian/login', { 'Content-Type': 'application/json' }, {
+    exam_number: c.exam_number, password: c.password, allowElectivePick: true
+  }));
+  assert.equal(pickRes.needsElectiveChoice, true);
+  assert.equal(pickRes.electiveChoices.length, 2);
+
+  // Setelah siswa memilih Biologi, pilihan tersimpan otomatis dan sesi ujian langsung terbuka
+  const chosenRes = await json(post('/api/ujian/login', { 'Content-Type': 'application/json' }, {
+    exam_number: c.exam_number, password: c.password, chosenExamId: bio
+  }));
+  assert.equal(chosenRes.exam.subject, 'Biologi');
+  assert.ok(chosenRes.sessionId);
+  assert.match(db.prepare('SELECT elective_subjects FROM students WHERE id = ?').get(c.id).elective_subjects, /Biologi/);
 });
 
 test('mapel pilihan vs mapel wajib di kelas yang sama tetap saling menggantikan; aktifkan semua menolak campuran', async (t) => {

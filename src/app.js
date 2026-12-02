@@ -2830,7 +2830,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   });
 
   app.post('/api/ujian/login', requireAppIfEnabled, (req, res) => {
-    const { exam_number, password, token, device_info } = req.body || {};
+    const { exam_number, password, token, device_info, allowElectivePick, chosenExamId } = req.body || {};
     const queryNo = String(exam_number || '').trim();
     const queryPass = String(password || '').trim();
     const student = db.prepare('SELECT * FROM students WHERE (exam_number = ? OR nisn = ?) AND password = ?').get(
@@ -2842,9 +2842,43 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       return res.status(401).json({ error: 'ID Peserta atau Kata Sandi salah!' });
     }
 
-    const activeExam = getActiveExamForStudent(db, student);
+    let activeExam = getActiveExamForStudent(db, student);
     if (!activeExam) {
-      return res.status(404).json({ error: electiveMissingMessage(db, student) || `Belum ada jadwal ujian yang aktif untuk kelas ${student.class_name}.` });
+      const electives = db.prepare('SELECT * FROM exams WHERE is_active = 1 AND is_elective = 1 ORDER BY subject ASC').all()
+        .filter(e => classInTarget(student.class_name, e.class_target));
+      if (chosenExamId && electives.length > 0) {
+        const picked = electives.find(e => e.id === Number(chosenExamId));
+        if (!picked) {
+          return res.status(400).json({ error: 'Mata pelajaran pilihan yang dipilih tidak valid atau sudah tidak aktif.' });
+        }
+        const merged = cleanElectives([student.elective_subjects, picked.subject].filter(Boolean).join(', '));
+        db.prepare('UPDATE students SET elective_subjects = ? WHERE id = ?').run(merged || picked.subject, student.id);
+        student.elective_subjects = merged || picked.subject;
+        activeExam = ensureFresh15MinToken(db, picked);
+      } else if (allowElectivePick && electives.length > 0) {
+        return res.json({
+          needsElectiveChoice: true,
+          student: {
+            id: student.id,
+            exam_number: student.exam_number,
+            full_name: student.full_name,
+            class_name: student.class_name,
+            nisn: student.nisn,
+            birth_info: student.birth_info || '-',
+            room: student.room,
+            seat_number: student.seat_number
+          },
+          electiveChoices: electives.map(e => ({
+            id: e.id,
+            subject: e.subject,
+            title: e.title,
+            session_name: e.session_name || 'Sesi 1',
+            duration_minutes: e.duration_minutes || 90
+          }))
+        });
+      } else {
+        return res.status(404).json({ error: electiveMissingMessage(db, student) || `Belum ada jadwal ujian yang aktif untuk kelas ${student.class_name}.` });
+      }
     }
 
     // Jika token dikirim pada saat login, validasi token. Tanpa token, sesi wajib verifikasi token sebelum menjawab.

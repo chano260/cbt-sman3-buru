@@ -3254,27 +3254,23 @@
           return r.json();
         }));
         const valid = results.filter(Boolean);
-        const combined = [];
-        const subjects = [];
-        for (const d of valid) {
-          const subj = (d.exam && d.exam.subject) || '-';
-          if (subj && !subjects.includes(subj)) subjects.push(subj);
-          for (const s of (d.scores || [])) {
-            combined.push({ ...s, exam_subject: subj });
-          }
-        }
-        combined.sort((a, b) =>
-          String(a.class_name || '').localeCompare(String(b.class_name || ''), 'id', { numeric: true })
-          || String(a.exam_number || '').localeCompare(String(b.exam_number || ''), 'id', { numeric: true })
-        );
+        // Pisahkan tiap mata pelajaran dalam sesi agar masing-masing tercetak di lembar tersendiri
+        const groupsBySubject = valid
+          .map(d => ({
+            exam: d.exam || { title: 'Ujian Sekolah', subject: '-', exam_date: date, session_name: sessionName },
+            pgCount: d.pgCount || 0,
+            scores: (d.scores || []).slice().sort((a, b) =>
+              String(a.class_name || '').localeCompare(String(b.class_name || ''), 'id', { numeric: true })
+              || String(a.exam_number || '').localeCompare(String(b.exam_number || ''), 'id', { numeric: true })
+            )
+          }))
+          .sort((a, b) => String(a.exam.subject || '').localeCompare(String(b.exam.subject || ''), 'id'));
         currentPrintScores = {
           mode: 'SESSION',
           key: val,
           date,
           sessionName,
-          subjects: subjects.sort((a, b) => a.localeCompare(b, 'id')),
-          title: (valid[0] && valid[0].exam && valid[0].exam.title) || 'Ujian Sekolah',
-          scores: combined
+          groups: groupsBySubject
         };
         renderPrintPreview();
         return;
@@ -3324,84 +3320,100 @@
 
       if (docType === 'DAFTAR_NILAI') {
         const isSessionMode = Boolean(currentPrintScores && currentPrintScores.mode === 'SESSION');
-        const scExam = isSessionMode
-          ? { title: currentPrintScores.title, subject: (currentPrintScores.subjects || []).join(', ') || '-', exam_date: currentPrintScores.date, session_name: currentPrintScores.sessionName }
-          : ((currentPrintScores && currentPrintScores.exam) || exam);
-        const rawScores = (currentPrintScores && currentPrintScores.scores) || [];
         const allowedIds = isPrintPickMode() ? new Set(students.map(s => Number(s.id))) : null;
-        const filtered = rawScores.filter(s => {
+        const statusLabel = (st) => st === 'FINISHED' ? 'Selesai' : st === 'WORKING' ? 'Mengerjakan' : st === 'LOCKED' ? 'Terkunci' : 'Belum login';
+        const filterScores = (list) => (list || []).filter(s => {
           if (roomVal !== 'ALL' && s.room !== roomVal) return false;
           if (classVal !== 'ALL' && s.class_name !== classVal) return false;
           if (allowedIds && !allowedIds.has(Number(s.student_id))) return false;
           return true;
         });
-        const nums = filtered.map(s => Number(s.score) || 0);
-        const avg = nums.length ? (nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(1) : '-';
-        const maxSc = nums.length ? Math.max(...nums) : '-';
-        const minSc = nums.length ? Math.min(...nums) : '-';
-        const statusLabel = (st) => st === 'FINISHED' ? 'Selesai' : st === 'WORKING' ? 'Mengerjakan' : st === 'LOCKED' ? 'Terkunci' : 'Belum login';
-        const colSpanEmpty = isSessionMode ? 9 : 9;
-        const rows = filtered.length ? filtered.map((s, i) => `
-          <tr>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
-            <td style="border:1px solid #000;padding:6px;"><b>${esc(s.exam_number)}</b></td>
-            <td style="border:1px solid #000;padding:6px;">${esc(s.full_name)}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.class_name)}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${isSessionMode ? esc(s.exam_subject || '-') : esc(s.room)}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${statusLabel(s.status)}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${s.correct_pg}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${s.wrong_pg}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;font-weight:800;">${s.score}</td>
-          </tr>`).join('')
-          : `<tr><td colspan="${colSpanEmpty}" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Belum ada siswa yang login pada ${isSessionMode ? 'sesi' : 'paket ujian'} ini untuk filter yang dipilih.</td></tr>`;
 
-        container.innerHTML = `
-          ${renderKopSurat(isSessionMode ? `DAFTAR NILAI HASIL UJIAN CBT — ${esc(scExam.session_name || '')}` : 'DAFTAR NILAI HASIL UJIAN CBT (PILIHAN GANDA)')}
-          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
-            <div>
-              <div><b>Kegiatan Ujian:</b> ${esc(scExam.title || '-')}</div>
-              <div><b>Mata Pelajaran:</b> ${esc(scExam.subject || '-')}</div>
-              <div><b>${isSessionMode ? 'Jumlah Peserta:' : 'Jumlah Soal PG:'}</b> ${isSessionMode ? `${filtered.length} siswa` : `${currentPrintScores ? currentPrintScores.pgCount : 0} butir`}</div>
+        const renderScoreSheet = (scExam, pgCount, rawScores, isLast) => {
+          const filtered = filterScores(rawScores);
+          const nums = filtered.map(s => Number(s.score) || 0);
+          const avg = nums.length ? (nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(1) : '-';
+          const maxSc = nums.length ? Math.max(...nums) : '-';
+          const minSc = nums.length ? Math.min(...nums) : '-';
+          const rows = filtered.length ? filtered.map((s, i) => `
+            <tr>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
+              <td style="border:1px solid #000;padding:6px;"><b>${esc(s.exam_number)}</b></td>
+              <td style="border:1px solid #000;padding:6px;">${esc(s.full_name)}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.class_name)}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.room)}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${statusLabel(s.status)}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${s.correct_pg}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${s.wrong_pg}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;font-weight:800;">${s.score}</td>
+            </tr>`).join('')
+            : `<tr><td colspan="9" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Belum ada siswa yang login pada mata pelajaran ini untuk filter yang dipilih.</td></tr>`;
+
+          return `
+            <div style="${isLast ? '' : 'page-break-after:always;break-after:page;margin-bottom:36px;padding-bottom:24px;border-bottom:2px dashed #cbd5e1;'}">
+              ${renderKopSurat('DAFTAR NILAI HASIL UJIAN CBT (PILIHAN GANDA)')}
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
+                <div>
+                  <div><b>Kegiatan Ujian:</b> ${esc(scExam.title || '-')}</div>
+                  <div><b>Mata Pelajaran:</b> ${esc(scExam.subject || '-')}</div>
+                  <div><b>Jumlah Soal PG:</b> ${pgCount || 0} butir · <b>Peserta:</b> ${filtered.length} siswa</div>
+                </div>
+                <div>
+                  <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
+                  <div><b>Tanggal / Sesi:</b> ${esc(scExam.exam_date || '-')} (${esc(scExam.session_name || '-')})</div>
+                  <div><b>Ringkasan Nilai:</b> Rata-rata ${avg} · Tertinggi ${maxSc} · Terendah ${minSc}</div>
+                </div>
+              </div>
+              <table style="width:100%;border-collapse:collapse;border:1px solid #000;font-size:12px;">
+                <thead>
+                  <tr style="background:#f1f5f9;">
+                    <th style="border:1px solid #000;padding:7px;text-align:center;width:36px;">No</th>
+                    <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
+                    <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;">Kelas</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;">Ruang</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;">Status</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Benar</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Salah</th>
+                    <th style="border:1px solid #000;padding:7px;text-align:center;width:68px;">Nilai PG</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+              <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
+                <div style="text-align:center;min-width:220px;">
+                  Mengetahui,<br>
+                  <b>${esc(kepsek)}</b>
+                  <br><br><br><br>
+                  ( .................................................... )<br>
+                  NIP. .................................................
+                </div>
+                <div style="text-align:center;min-width:220px;">
+                  Kabupaten Buru, ${esc(scExam.exam_date || exam.exam_date || '')}<br>
+                  <b>Guru Mata Pelajaran (${esc(scExam.subject || '-')}),</b>
+                  <br><br><br><br>
+                  ( .................................................... )<br>
+                  NIP. .................................................
+                </div>
+              </div>
             </div>
-            <div>
-              <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
-              <div><b>Tanggal / Sesi:</b> ${esc(scExam.exam_date || '-')} (${esc(scExam.session_name || '-')})</div>
-              <div><b>Ringkasan Nilai:</b> Rata-rata ${avg} · Tertinggi ${maxSc} · Terendah ${minSc}</div>
-            </div>
-          </div>
-          <table style="width:100%;border-collapse:collapse;border:1px solid #000;font-size:12px;">
-            <thead>
-              <tr style="background:#f1f5f9;">
-                <th style="border:1px solid #000;padding:7px;text-align:center;width:36px;">No</th>
-                <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
-                <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;">Kelas</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;">${isSessionMode ? 'Mata Pelajaran' : 'Ruang'}</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;">Status</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Benar</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Salah</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;width:68px;">Nilai PG</th>
-              </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-          <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
-            <div style="text-align:center;min-width:220px;">
-              Mengetahui,<br>
-              <b>${esc(kepsek)}</b>
-              <br><br><br><br>
-              ( .................................................... )<br>
-              NIP. .................................................
-            </div>
-            <div style="text-align:center;min-width:220px;">
-              Kabupaten Buru, ${esc(scExam.exam_date || exam.exam_date || '')}<br>
-              <b>Operator / Guru Mata Pelajaran,</b>
-              <br><br><br><br>
-              ( .................................................... )<br>
-              NIP. .................................................
-            </div>
-          </div>
-        `;
+          `;
+        };
+
+        if (isSessionMode) {
+          const allGroups = (currentPrintScores && currentPrintScores.groups) || [];
+          // Jika difilter per kelas/ruang/siswa, sembunyikan mapel yang memang tidak punya peserta di filter tsb
+          const activeFilter = roomVal !== 'ALL' || classVal !== 'ALL' || Boolean(allowedIds);
+          const groupsToPrint = activeFilter
+            ? allGroups.filter(g => filterScores(g.scores).length > 0)
+            : allGroups;
+          container.innerHTML = groupsToPrint.length
+            ? groupsToPrint.map((g, idx) => renderScoreSheet(g.exam, g.pgCount, g.scores, idx === groupsToPrint.length - 1)).join('')
+            : '<div class="notice" style="margin:16px;">Belum ada siswa yang login pada sesi ini untuk filter ruang/kelas yang dipilih.</div>';
+        } else {
+          const scExam = (currentPrintScores && currentPrintScores.exam) || exam;
+          container.innerHTML = renderScoreSheet(scExam, currentPrintScores ? currentPrintScores.pgCount : 0, currentPrintScores ? currentPrintScores.scores : [], true);
+        }
       } else if (docType === 'DAFTAR_HADIR') {
         const rows = students.map((s, i) => {
           const isOdd = (i + 1) % 2 === 1;

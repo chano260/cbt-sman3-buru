@@ -246,6 +246,7 @@
               <input id="monSearch" class="input input-sm search-box" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / NISN" oninput="renderMonitoringTable()" aria-label="Cari siswa">
               <button class="btn btn-sm btn-outline" onclick="loadOverview()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
               <button class="btn btn-sm btn-soft" onclick="exportActiveExamExcel()"><svg class="icon"><use href="#i-sheet"></use></svg>Ekspor nilai PG (.xlsx)</button>
+              <button class="btn btn-sm btn-soft" onclick="printActiveExamScores()"><svg class="icon"><use href="#i-printer"></use></svg>Cetak nilai</button>
             </div>
           </div>
           <!-- Tab sesi: siswa dikelompokkan per tanggal + sesi -->
@@ -314,7 +315,12 @@
                 <option value="KARTU_LOGIN">3. Kartu login CBT (username, password & alamat server)</option>
                 <option value="KARTU_MEJA">4. Kartu meja ujian (ditempel di meja)</option>
                 <option value="QR_SEB">5. Kartu meja iPhone / iPad (Safe Exam Browser)</option>
+                <option value="DAFTAR_NILAI">6. Daftar nilai hasil ujian (PG)</option>
               </select>
+            </div>
+            <div class="form-group" id="printExamFilterGroup" style="display:none;">
+              <label for="printExamFilter">Mata pelajaran / paket ujian</label>
+              <select id="printExamFilter" onchange="loadPrintScores()"></select>
             </div>
             <div class="form-group">
               <label for="printRoomFilter">Ruang ujian</label>
@@ -1454,16 +1460,29 @@
     }
 
     // Kelompok Pantauan per sesi (tanggal + nama sesi) memakai data jadwal di currentOverview.exams.
-    // Sesi hari ini dulu (urut sesi), lalu tanggal sebelumnya (terbaru dulu).
-    function groupMonitoringBySession(rows, examsById, today) {
+    // Sesi aktif hari ini tetap muncul walau belum ada siswa yang login, supaya pindah ke Sesi 2 langsung bersih.
+    function groupMonitoringBySession(rows, examsById, today, allExams) {
       const groups = new Map();
+      const ensureGroup = (date, session) => {
+        const key = `${date}|${session}`;
+        if (!groups.has(key)) {
+          groups.set(key, { key, date, session, isToday: Boolean(today) && date === today, rows: [], subjects: [], times: [], working: 0, finished: 0, locked: 0, active: false });
+        }
+        return groups.get(key);
+      };
+      for (const e of (allExams || [])) {
+        if (today && e.exam_date === today && e.is_active) {
+          const g = ensureGroup(e.exam_date || '', e.session_name || 'Tanpa sesi');
+          g.active = true;
+          if (e.subject && !g.subjects.includes(e.subject)) g.subjects.push(e.subject);
+          if (e.start_time && !g.times.includes(e.start_time)) g.times.push(e.start_time);
+        }
+      }
       for (const m of rows) {
         const e = examsById[m.exam_id] || {};
         const date = e.exam_date || '';
         const session = e.session_name || 'Tanpa sesi';
-        const key = `${date}|${session}`;
-        if (!groups.has(key)) groups.set(key, { key, date, session, isToday: Boolean(today) && date === today, rows: [], subjects: [], times: [], working: 0, finished: 0, locked: 0, active: false });
-        const g = groups.get(key);
+        const g = ensureGroup(date, session);
         g.rows.push(m);
         if (e.subject && !g.subjects.includes(e.subject)) g.subjects.push(e.subject);
         if (e.start_time && !g.times.includes(e.start_time)) g.times.push(e.start_time);
@@ -1498,10 +1517,34 @@
       return words.every(w => text.includes(w));
     }
 
-    let monSessionKey = null; // null = ikuti sesi bawaan; 'ALL' = semua sesi
+    let monSessionKey = null; // null = ikuti sesi aktif hari ini
+    let monShowPastDays = false;
     function selectMonitorSession(key) {
       monSessionKey = key;
       renderMonitoringTable();
+    }
+    function toggleMonitorPastDays() {
+      monShowPastDays = !monShowPastDays;
+      if (!monShowPastDays) monSessionKey = null;
+      renderMonitoringTable();
+    }
+
+    async function finishMonitoringSession(date, session, unfinishedCount) {
+      const ok = await cbtConfirm({
+        title: `Selesaikan semua siswa di ${session}?`,
+        message: `${unfinishedCount} siswa yang masih mengerjakan / terkunci pada ${formatHariTanggal(date)} · ${session} akan ditandai SELESAI.\n\nSeluruh jawaban yang sudah tersimpan tetap aman dan dinilai.`,
+        confirmText: 'Ya, selesaikan semua'
+      });
+      if (!ok) return;
+      const res = await fetch('/api/operator/sessions/finish-session', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ exam_date: date, session_name: session })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyelesaikan sesi ujian.');
+      await loadOverview();
+      cbtAlert(`${data.finishedSessions || 0} sesi siswa ditandai selesai.`, 'success');
     }
 
     function monitorRowHtml(m) {
@@ -1557,27 +1600,33 @@
       const tabs = document.getElementById('monSessionTabs');
       if (!mBody) return;
       const byClass = filterCls === 'ALL' ? currentMonitoringList : currentMonitoringList.filter(m => m.class_name === filterCls);
+      const allExams = (currentOverview && currentOverview.exams) || [];
       const examsById = {};
-      ((currentOverview && currentOverview.exams) || []).forEach(e => { examsById[e.id] = e; });
-      const groups = groupMonitoringBySession(byClass, examsById, (currentOverview && currentOverview.today) || '');
-      if (monSessionKey && monSessionKey !== 'ALL' && !groups.some(g => g.key === monSessionKey)) monSessionKey = null;
-      const selected = monSessionKey || defaultMonitorSession(groups);
+      allExams.forEach(e => { examsById[e.id] = e; });
+      const groups = groupMonitoringBySession(byClass, examsById, (currentOverview && currentOverview.today) || '', allExams);
+      const todayGroups = groups.filter(g => g.isToday);
+      const pastGroups = groups.filter(g => !g.isToday);
+      // Bawaan: hanya tampilkan sesi HARI INI saja agar Sesi 1 dari hari lain tidak bercampur
+      const visibleTabs = (todayGroups.length && !monShowPastDays) ? todayGroups : groups;
+      if (monSessionKey && monSessionKey !== 'ALL' && !visibleTabs.some(g => g.key === monSessionKey)) monSessionKey = null;
+      const selected = monSessionKey || defaultMonitorSession(visibleTabs);
       const searching = query.trim() !== '';
 
       const jam = (t) => String(t || '').replace(/(\d{1,2}):(\d{2})/, '$1.$2').replace(/\s*WIT$/i, '');
       const hari = (d) => { const x = new Date(`${d}T00:00:00`); return isNaN(x) ? (d || '') : x.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' }); };
       const groupLabel = (g) => `${g.session}${g.times.length ? ' · ' + g.times.map(jam).join(', ') : ''}${g.isToday ? '' : ' · ' + hari(g.date)}`;
       if (tabs) {
-        tabs.innerHTML = groups.length ? [
-          `<button type="button" class="mon-tab${selected === 'ALL' ? ' is-active' : ''}" onclick="selectMonitorSession('ALL')">Semua <span class="mon-tab-count">${byClass.length}</span></button>`,
-          ...groups.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
-            ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`)
-        ].join('') : '';
+        const tabBtns = visibleTabs.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
+          ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`);
+        if (todayGroups.length && pastGroups.length) {
+          tabBtns.push(`<button type="button" class="mon-tab" onclick="toggleMonitorPastDays()">${monShowPastDays ? 'Sembunyikan hari lain' : `Riwayat hari lain (${pastGroups.length})`}</button>`);
+        }
+        tabs.innerHTML = visibleTabs.length ? tabBtns.join('') : '';
       }
 
-      // Saat mencari: cari di semua sesi supaya siswa langsung ketemu
-      const shown = groups
-        .filter(g => searching || selected === 'ALL' || g.key === selected)
+      // Saat mencari: cari di semua sesi yang tampil supaya siswa langsung ketemu
+      const shown = (searching ? groups : visibleTabs)
+        .filter(g => searching || g.key === selected)
         .map(g => {
           const rows = g.rows.filter(m => matchMonitorSearch(m, query));
           const count = (st) => rows.filter(m => m.status === st).length;
@@ -1585,20 +1634,32 @@
         })
         .filter(g => g.rows.length);
 
-      if (!byClass.length) {
-        mBody.innerHTML = '<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login. Siswa yang ujian lewat SMANTRI CBT tidak tampil di sini.</td></tr>';
-        return;
-      }
       if (!shown.length) {
-        mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">${searching ? `Tidak ada siswa yang cocok dengan "${esc(query.trim())}"` : 'Belum ada siswa di sesi ini.'}</td></tr>`;
+        const activeGroup = visibleTabs.find(g => g.key === selected);
+        if (searching) {
+          mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">Tidak ada siswa yang cocok dengan "${esc(query.trim())}"</td></tr>`;
+        } else if (activeGroup) {
+          mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login pada <b>${esc(groupLabel(activeGroup))}</b> (${esc(activeGroup.subjects.join(', ') || '-')}).</td></tr>`;
+        } else {
+          mBody.innerHTML = '<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login. Siswa yang ujian lewat SMANTRI CBT akan tampil di sini.</td></tr>';
+        }
         return;
       }
-      mBody.innerHTML = shown.map(g => `
+      mBody.innerHTML = shown.map(g => {
+        const unfinished = g.working + g.locked;
+        const finishBtn = unfinished > 0
+          ? `<button type="button" class="btn btn-xs btn-primary" style="margin-left:auto;" onclick="finishMonitoringSession('${escJs(g.date)}', '${escJs(g.session)}', ${unfinished})">✓ Selesaikan semua (${unfinished})</button>`
+          : `<span class="badge badge-finished" style="margin-left:auto;">✓ Semua selesai</span>`;
+        return `
           <tr class="mon-group-row"><td colspan="8">
-            <span class="mon-group-title">${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))}</span>
-            <span class="mon-group-sub">${esc(g.subjects.join(', ') || '-')} · ${g.rows.length} siswa · ${g.working} mengerjakan · ${g.finished} selesai${g.locked ? ` · <b class="text-red">${g.locked} terkunci</b>` : ''}</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="mon-group-title">${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))}</span>
+              <span class="mon-group-sub">${esc(g.subjects.join(', ') || '-')} · ${g.rows.length} siswa · ${g.working} mengerjakan · ${g.finished} selesai${g.locked ? ` · <b class="text-red">${g.locked} terkunci</b>` : ''}</span>
+              ${finishBtn}
+            </div>
           </td></tr>
-          ${g.rows.map(monitorRowHtml).join('')}`).join('');
+          ${g.rows.map(monitorRowHtml).join('')}`;
+      }).join('');
     }
 
     // Donat login per sesi: mengerjakan, selesai, terkunci, sisanya belum login
@@ -1966,6 +2027,21 @@
       window.location.href = `/api/guru/exams/${encodeURIComponent(examId)}/export-excel?staffToken=${encodeURIComponent(staffToken)}`;
     }
 
+    function printActiveExamScores() {
+      const sel = document.getElementById('monExamFilter');
+      let examId = sel && sel.value && sel.value !== 'ALL' ? sel.value : null;
+      if (!examId && currentOverview) {
+        const actives = (currentOverview.activeExams && currentOverview.activeExams.length)
+          ? currentOverview.activeExams
+          : (currentOverview.activeExam ? [currentOverview.activeExam] : []);
+        if (actives.length) examId = String(actives[0].id);
+      }
+      const printBtn = document.querySelector('.nav-btn[onclick*="tab-print"]');
+      document.getElementById('printDocType').value = 'DAFTAR_NILAI';
+      if (examId) pendingPrintExamId = String(examId);
+      switchTab('tab-print', printBtn);
+    }
+
     function downloadStaffExcelTemplate() {
       if (!staffToken) return;
       window.location.href = `/api/operator/template-staff-excel?staffToken=${encodeURIComponent(staffToken)}`;
@@ -2284,6 +2360,8 @@
       if (!ok) return;
       const res = await fetch(`/api/operator/exams/${id}/deactivate`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
+      monSessionKey = null;
+      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian', 'warning');
       cbtAlert(`Ujian ${subject} dimatikan.`, 'success');
@@ -2298,6 +2376,8 @@
         body: JSON.stringify({ exam_date: date, session_name: session })
       });
       const data = await res.json();
+      monSessionKey = null;
+      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian sesi ini', 'warning');
       cbtAlert(`${data.deactivated.length} ujian di ${session} dimatikan.`, 'success');
@@ -2308,6 +2388,8 @@
       if (!ok) return;
       const res = await fetch('/api/operator/exams/deactivate-all', { method: 'POST', headers: authHeaders() });
       const data = await res.json();
+      monSessionKey = null;
+      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan token', 'warning');
       cbtAlert(data.deactivated ? `${data.deactivated} ujian dimatikan. Semua token mati.` : 'Tidak ada ujian yang sedang aktif.', 'success');
@@ -2326,6 +2408,8 @@
         body: JSON.stringify({ exam_date: date, session_name: session })
       });
       const data = await res.json();
+      monSessionKey = null;
+      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mengaktifkan jadwal sesi ini');
       const notes = [`${data.activated.length} jadwal aktif. Token tampil di daftar jadwal dan di menu Pantauan & token.`];
@@ -2348,6 +2432,8 @@
       if (data.autoCopiedQuestions > 0) {
         cbtAlert(`Paket ujian diaktifkan. ${data.autoCopiedQuestions} butir soal disalin otomatis dari bank soal yang tersedia.`, 'success');
       }
+      monSessionKey = null;
+      monShowPastDays = false;
       loadOverview();
     }
 
@@ -3099,9 +3185,58 @@
       `;
     }
 
+    let pendingPrintExamId = null;
+    let currentPrintScores = null;
+
+    function populatePrintExamFilter() {
+      const sel = document.getElementById('printExamFilter');
+      if (!sel) return;
+      const exams = (currentOverview && currentOverview.exams) || [];
+      const prev = pendingPrintExamId || sel.value;
+      pendingPrintExamId = null;
+      if (!exams.length) {
+        sel.innerHTML = '<option value="">Belum ada paket ujian</option>';
+        return;
+      }
+      sel.innerHTML = exams.map(e => {
+        const meta = [e.class_target || 'Semua Kelas', e.session_name || '', e.exam_date || ''].filter(Boolean).join(' · ');
+        return `<option value="${e.id}">[${esc(e.subject)}] ${esc(e.title)} (${esc(meta)})</option>`;
+      }).join('');
+      if (prev && exams.some(e => String(e.id) === String(prev))) {
+        sel.value = String(prev);
+      } else {
+        const active = exams.find(e => e.is_active) || exams[0];
+        if (active) sel.value = String(active.id);
+      }
+    }
+
+    async function loadPrintScores() {
+      const sel = document.getElementById('printExamFilter');
+      const examId = sel && sel.value;
+      if (!examId || !staffToken) {
+        currentPrintScores = null;
+        renderPrintPreview();
+        return;
+      }
+      const res = await fetch(`/api/guru/exams/${encodeURIComponent(examId)}/scores`, { headers: authHeaders() });
+      currentPrintScores = res.ok ? await res.json() : null;
+      renderPrintPreview();
+    }
+
     function renderPrintPreview() {
       if (!currentPrintData) return;
       const docType = document.getElementById('printDocType').value;
+      const examGroup = document.getElementById('printExamFilterGroup');
+      if (examGroup) examGroup.style.display = docType === 'DAFTAR_NILAI' ? '' : 'none';
+      if (docType === 'DAFTAR_NILAI') {
+        populatePrintExamFilter();
+        const selExamId = document.getElementById('printExamFilter')?.value;
+        if (selExamId && (!currentPrintScores || !currentPrintScores.exam || String(currentPrintScores.exam.id) !== String(selExamId))) {
+          document.getElementById('printSheetArea').innerHTML = '<div class="notice" style="margin:16px;">Memuat daftar nilai ujian…</div>';
+          loadPrintScores();
+          return;
+        }
+      }
       const kepsek = document.getElementById('printKepsek').value || 'Kepala SMA Negeri 3 Buru';
       const students = studentsForPrint();
       if (isPrintPickMode() && students.length === 0) {
@@ -3125,7 +3260,83 @@
         </div>`;
       const container = document.getElementById('printSheetArea');
 
-      if (docType === 'DAFTAR_HADIR') {
+      if (docType === 'DAFTAR_NILAI') {
+        const scExam = (currentPrintScores && currentPrintScores.exam) || exam;
+        const rawScores = (currentPrintScores && currentPrintScores.scores) || [];
+        const allowedIds = isPrintPickMode() ? new Set(students.map(s => Number(s.id))) : null;
+        const filtered = rawScores.filter(s => {
+          if (roomVal !== 'ALL' && s.room !== roomVal) return false;
+          if (classVal !== 'ALL' && s.class_name !== classVal) return false;
+          if (allowedIds && !allowedIds.has(Number(s.student_id))) return false;
+          return true;
+        });
+        const nums = filtered.map(s => Number(s.score) || 0);
+        const avg = nums.length ? (nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(1) : '-';
+        const maxSc = nums.length ? Math.max(...nums) : '-';
+        const minSc = nums.length ? Math.min(...nums) : '-';
+        const statusLabel = (st) => st === 'FINISHED' ? 'Selesai' : st === 'WORKING' ? 'Mengerjakan' : st === 'LOCKED' ? 'Terkunci' : 'Belum login';
+        const rows = filtered.length ? filtered.map((s, i) => `
+          <tr>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
+            <td style="border:1px solid #000;padding:6px;"><b>${esc(s.exam_number)}</b></td>
+            <td style="border:1px solid #000;padding:6px;">${esc(s.full_name)}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.class_name)}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.room)}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${statusLabel(s.status)}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${s.correct_pg}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${s.wrong_pg}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;font-weight:800;">${s.score}</td>
+          </tr>`).join('')
+          : `<tr><td colspan="9" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Belum ada siswa yang login pada paket ujian ini untuk filter yang dipilih.</td></tr>`;
+
+        container.innerHTML = `
+          ${renderKopSurat('DAFTAR NILAI HASIL UJIAN CBT (PILIHAN GANDA)')}
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
+            <div>
+              <div><b>Kegiatan Ujian:</b> ${esc(scExam.title || '-')}</div>
+              <div><b>Mata Pelajaran:</b> ${esc(scExam.subject || '-')}</div>
+              <div><b>Jumlah Soal PG:</b> ${currentPrintScores ? currentPrintScores.pgCount : 0} butir</div>
+            </div>
+            <div>
+              <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
+              <div><b>Tanggal / Sesi:</b> ${esc(scExam.exam_date || '-')} (${esc(scExam.session_name || '-')})</div>
+              <div><b>Ringkasan Nilai:</b> Rata-rata ${avg} · Tertinggi ${maxSc} · Terendah ${minSc}</div>
+            </div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;border:1px solid #000;font-size:12px;">
+            <thead>
+              <tr style="background:#f1f5f9;">
+                <th style="border:1px solid #000;padding:7px;text-align:center;width:36px;">No</th>
+                <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
+                <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;">Kelas</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;">Ruang</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;">Status</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Benar</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Salah</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;width:68px;">Nilai PG</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
+            <div style="text-align:center;min-width:220px;">
+              Mengetahui,<br>
+              <b>${esc(kepsek)}</b>
+              <br><br><br><br>
+              ( .................................................... )<br>
+              NIP. .................................................
+            </div>
+            <div style="text-align:center;min-width:220px;">
+              Kabupaten Buru, ${esc(scExam.exam_date || exam.exam_date || '')}<br>
+              <b>Operator / Guru Mata Pelajaran,</b>
+              <br><br><br><br>
+              ( .................................................... )<br>
+              NIP. .................................................
+            </div>
+          </div>
+        `;
+      } else if (docType === 'DAFTAR_HADIR') {
         const rows = students.map((s, i) => {
           const isOdd = (i + 1) % 2 === 1;
           return `

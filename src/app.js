@@ -1478,6 +1478,26 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json({ ok: true, id: examId, finishedSessions });
   });
 
+  // Selesaikan seluruh sesi siswa yang masih mengerjakan / terkunci pada satu sesi ujian (tanggal + nama sesi)
+  app.post('/api/operator/sessions/finish-session', requireStaffAuth(['operator']), (req, res) => {
+    const examDate = String((req.body && req.body.exam_date) || '').trim();
+    const sessionName = String((req.body && req.body.session_name) || '').trim();
+    if (!examDate || !sessionName) {
+      return res.status(400).json({ error: 'Tanggal dan nama sesi wajib diisi.' });
+    }
+    const examIds = db.prepare('SELECT id FROM exams WHERE exam_date = ? AND session_name = ?').all(examDate, sessionName).map(r => r.id);
+    if (!examIds.length) {
+      return res.json({ ok: true, finishedSessions: 0 });
+    }
+    const placeholders = examIds.map(() => '?').join(',');
+    const finishedSessions = db.prepare(`
+      UPDATE exam_sessions
+      SET status = 'FINISHED', finished_at = ?, need_token_reverify = 0, finish_reason = 'CLOSED'
+      WHERE exam_id IN (${placeholders}) AND status != 'FINISHED'
+    `).run(new Date().toISOString(), ...examIds).changes;
+    res.json({ ok: true, finishedSessions });
+  });
+
   app.post('/api/operator/exams/:targetId/copy-questions-from/:sourceId', requireStaffAuth(['operator']), (req, res) => {
     const targetId = Number(req.params.targetId);
     const sourceId = Number(req.params.sourceId);

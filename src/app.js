@@ -939,15 +939,24 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         }
       }
 
-      const todaysByStudent = new Map();
+      const requestedDate = String(req.query.stats_date || '').trim();
+      const targetDate = requestedDate || today;
+      const onDateByStudent = new Map();
       for (const s of allSessions) {
-        if (s.exam_date !== today) continue;
-        if (!todaysByStudent.has(s.student_id)) todaysByStudent.set(s.student_id, []);
-        todaysByStudent.get(s.student_id).push(s);
+        if (s.exam_date !== targetDate) continue;
+        if (!onDateByStudent.has(s.student_id)) onDateByStudent.set(s.student_id, []);
+        onDateByStudent.get(s.student_id).push(s);
       }
       const rowSessionsByStudent = new Map();
-      for (const [studentId, latest] of latestSessionByStudent) {
-        rowSessionsByStudent.set(studentId, todaysByStudent.get(studentId) || [latest]);
+      if (requestedDate) {
+        // Operator memilih tanggal tertentu (lampau / hari ini / mendatang): tampilkan sesi tanggal itu saja
+        for (const [studentId, list] of onDateByStudent) {
+          rowSessionsByStudent.set(studentId, list);
+        }
+      } else {
+        for (const [studentId, latest] of latestSessionByStudent) {
+          rowSessionsByStudent.set(studentId, onDateByStudent.get(studentId) || [latest]);
+        }
       }
 
       // Satu query untuk jawaban semua sesi yang ditampilkan (bukan satu query per siswa)

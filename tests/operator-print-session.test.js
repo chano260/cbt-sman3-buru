@@ -39,4 +39,12 @@ test('Operator can finish all remaining sessions in a specific date+session with
   assert.ok(st1.every(r => r.status === 'FINISHED'));
   const st2 = db.prepare('SELECT status FROM exam_sessions WHERE exam_id = ?').all(exam2);
   assert.equal(st2[0].status, 'WORKING', 'Sesi 2 must remain untouched');
+
+  // Tanggal mendatang (belum ada yang login) harus mengembalikan monitoring kosong (0), bukan sesi hari ini
+  const futureOv = await fetch(`${base}/api/operator/overview?stats_date=2026-12-03`, { headers: auth }).then(r => r.json());
+  assert.equal(futureOv.monitoring.length, 0);
+
+  // Tanggal dengan sesi (2026-12-02) mengembalikan semua sesi pada tanggal tersebut
+  const sameDayOv = await fetch(`${base}/api/operator/overview?stats_date=2026-12-02`, { headers: auth }).then(r => r.json());
+  assert.equal(sameDayOv.monitoring.length, 3);
 });

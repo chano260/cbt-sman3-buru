@@ -111,7 +111,7 @@
               <div class="card-title">Siswa login per sesi</div>
               <p class="card-sub">Peserta yang sudah login di aplikasi ini dibanding jumlah peserta jadwal. Siswa yang ujian lewat SMANTRI CBT terhitung belum login.</p>
             </div>
-            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="loadOverview()" aria-label="Tanggal ujian"></select>
+            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="monSessionKey = null; monShowPastDays = false; loadOverview()" aria-label="Tanggal ujian"></select>
           </div>
           <div id="loginStatsGrid" class="login-stats-grid"></div>
         </div>
@@ -1298,8 +1298,8 @@
       currentMonitoringList = data.monitoring || [];
       const autoOff = document.getElementById('autoOffTime');
       if (autoOff && document.activeElement !== autoOff && typeof data.autoOffTime === 'string') autoOff.value = data.autoOffTime;
-      renderMonitoringTable();
       renderLoginStats(data.loginStats);
+      renderMonitoringTable();
 
       // Render tabel siswa
       document.getElementById('studentCount').textContent = data.students.length;
@@ -1477,9 +1477,9 @@
         return groups.get(key);
       };
       for (const e of (allExams || [])) {
-        if (today && e.exam_date === today && e.is_active) {
+        if (today && e.exam_date === today && (e.is_active || e.is_scheduled)) {
           const g = ensureGroup(e.exam_date || '', e.session_name || 'Tanpa sesi');
-          g.active = true;
+          if (e.is_active) g.active = true;
           if (e.subject && !g.subjects.includes(e.subject)) g.subjects.push(e.subject);
           if (e.start_time && !g.times.includes(e.start_time)) g.times.push(e.start_time);
         }
@@ -1609,11 +1609,14 @@
       const allExams = (currentOverview && currentOverview.exams) || [];
       const examsById = {};
       allExams.forEach(e => { examsById[e.id] = e; });
-      const groups = groupMonitoringBySession(byClass, examsById, (currentOverview && currentOverview.today) || '', allExams);
-      const todayGroups = groups.filter(g => g.isToday);
-      const pastGroups = groups.filter(g => !g.isToday);
-      // Bawaan: hanya tampilkan sesi HARI INI saja agar Sesi 1 dari hari lain tidak bercampur
-      const visibleTabs = (todayGroups.length && !monShowPastDays) ? todayGroups : groups;
+      const targetDate = (currentOverview && currentOverview.loginStats && currentOverview.loginStats.date)
+        || (document.getElementById('loginStatsDate') && document.getElementById('loginStatsDate').value)
+        || (currentOverview && currentOverview.today) || '';
+      const groups = groupMonitoringBySession(byClass, examsById, targetDate, allExams);
+      const dateGroups = targetDate ? groups.filter(g => g.date === targetDate) : groups;
+      const pastGroups = targetDate ? groups.filter(g => g.date !== targetDate) : [];
+      // Bawaan: selalu ikuti tanggal yang dipilih (tidak pernah jatuh ke daftar hari lama bila masih kosong)
+      const visibleTabs = monShowPastDays ? groups : dateGroups;
       if (monSessionKey && monSessionKey !== 'ALL' && !visibleTabs.some(g => g.key === monSessionKey)) monSessionKey = null;
       const selected = monSessionKey || defaultMonitorSession(visibleTabs);
       const searching = query.trim() !== '';
@@ -1624,13 +1627,13 @@
       if (tabs) {
         const tabBtns = visibleTabs.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
           ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`);
-        if (todayGroups.length && pastGroups.length) {
-          tabBtns.push(`<button type="button" class="mon-tab" onclick="toggleMonitorPastDays()">${monShowPastDays ? 'Sembunyikan hari lain' : `Riwayat hari lain (${pastGroups.length})`}</button>`);
+        if (pastGroups.length) {
+          tabBtns.push(`<button type="button" class="mon-tab" onclick="toggleMonitorPastDays()">${monShowPastDays ? 'Kembali ke tanggal ini' : `Riwayat hari lain (${pastGroups.length})`}</button>`);
         }
-        tabs.innerHTML = visibleTabs.length ? tabBtns.join('') : '';
+        tabs.innerHTML = tabBtns.join('');
       }
 
-      // Saat mencari: cari di semua sesi yang tampil supaya siswa langsung ketemu
+      // Saat mencari: cari di semua sesi supaya siswa langsung ketemu
       const shown = (searching ? groups : visibleTabs)
         .filter(g => searching || g.key === selected)
         .map(g => {
@@ -1646,6 +1649,8 @@
           mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">Tidak ada siswa yang cocok dengan "${esc(query.trim())}"</td></tr>`;
         } else if (activeGroup) {
           mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login pada <b>${esc(groupLabel(activeGroup))}</b> (${esc(activeGroup.subjects.join(', ') || '-')}).</td></tr>`;
+        } else if (targetDate) {
+          mBody.innerHTML = `<tr><td colspan="8" class="text-muted table-empty">Belum ada sesi atau siswa yang login pada <b>${esc(formatHariTanggal(targetDate))}</b>.</td></tr>`;
         } else {
           mBody.innerHTML = '<tr><td colspan="8" class="text-muted table-empty">Belum ada siswa yang login. Siswa yang ujian lewat SMANTRI CBT akan tampil di sini.</td></tr>';
         }

@@ -1646,14 +1646,17 @@
       mBody.innerHTML = shown.map(g => {
         const unfinished = g.working + g.locked;
         const finishBtn = unfinished > 0
-          ? `<button type="button" class="btn btn-xs btn-primary" style="margin-left:auto;" onclick="finishMonitoringSession('${escJs(g.date)}', '${escJs(g.session)}', ${unfinished})">✓ Selesaikan semua (${unfinished})</button>`
-          : `<span class="badge badge-finished" style="margin-left:auto;">✓ Semua selesai</span>`;
+          ? `<button type="button" class="btn btn-xs btn-primary" onclick="finishMonitoringSession('${escJs(g.date)}', '${escJs(g.session)}', ${unfinished})">✓ Selesaikan semua (${unfinished})</button>`
+          : `<span class="badge badge-finished">✓ Semua selesai</span>`;
+        const printSessionBtn = g.date && g.session
+          ? `<button type="button" class="btn btn-xs btn-outline" onclick="printSessionScores('${escJs(g.date)}', '${escJs(g.session)}')">${cbtIcon('printer')}Cetak nilai sesi ini</button>`
+          : '';
         return `
           <tr class="mon-group-row"><td colspan="8">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="mon-group-title">${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))}</span>
               <span class="mon-group-sub">${esc(g.subjects.join(', ') || '-')} · ${g.rows.length} siswa · ${g.working} mengerjakan · ${g.finished} selesai${g.locked ? ` · <b class="text-red">${g.locked} terkunci</b>` : ''}</span>
-              ${finishBtn}
+              <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">${printSessionBtn}${finishBtn}</span>
             </div>
           </td></tr>
           ${g.rows.map(monitorRowHtml).join('')}`;
@@ -2023,6 +2026,14 @@
         examId = actives[0].id;
       }
       window.location.href = `/api/guru/exams/${encodeURIComponent(examId)}/export-excel?staffToken=${encodeURIComponent(staffToken)}`;
+    }
+
+    function printSessionScores(date, session) {
+      const printBtn = document.querySelector('.nav-btn[onclick*="tab-print"]');
+      document.getElementById('printDocType').value = 'DAFTAR_NILAI';
+      pendingPrintExamId = `SESSION|${date}|${session}`;
+      currentPrintScores = null;
+      switchTab('tab-print', printBtn);
     }
 
     function printActiveExamScores() {
@@ -3191,12 +3202,34 @@
         sel.innerHTML = '<option value="">Belum ada paket ujian</option>';
         return;
       }
-      sel.innerHTML = exams.map(e => {
+      // Kumpulkan daftar sesi unik (tanggal + nama sesi) agar operator bisa cetak 1 sesi sekaligus
+      const sessionMap = new Map();
+      for (const e of exams) {
+        if (!e.exam_date || !e.session_name) continue;
+        const key = `SESSION|${e.exam_date}|${e.session_name}`;
+        if (!sessionMap.has(key)) sessionMap.set(key, { key, date: e.exam_date, session: e.session_name, count: 0 });
+        sessionMap.get(key).count++;
+      }
+      const sessions = [...sessionMap.values()].sort((a, b) =>
+        b.date.localeCompare(a.date) || a.session.localeCompare(b.session, 'id', { numeric: true })
+      );
+      const sessionOpts = sessions.map(s =>
+        `<option value="${esc(s.key)}">${esc(formatHariTanggal(s.date))} · ${esc(s.session)} (${s.count} mapel)</option>`
+      ).join('');
+      const examOpts = exams.map(e => {
         const meta = [e.class_target || 'Semua Kelas', e.session_name || '', e.exam_date || ''].filter(Boolean).join(' · ');
         return `<option value="${e.id}">[${esc(e.subject)}] ${esc(e.title)} (${esc(meta)})</option>`;
       }).join('');
-      if (prev && exams.some(e => String(e.id) === String(prev))) {
+      sel.innerHTML = (sessionOpts ? `<optgroup label="Per Sesi (Semua Mapel dalam 1 Sesi)">${sessionOpts}</optgroup>` : '')
+        + `<optgroup label="Per Mata Pelajaran / Paket">${examOpts}</optgroup>`;
+
+      const allVals = new Set([...sessions.map(s => s.key), ...exams.map(e => String(e.id))]);
+      if (prev && allVals.has(String(prev))) {
         sel.value = String(prev);
+      } else if (sessions.length) {
+        const today = (currentOverview && currentOverview.today) || '';
+        const todaySess = sessions.find(s => s.date === today) || sessions[0];
+        sel.value = todaySess.key;
       } else {
         const active = exams.find(e => e.is_active) || exams[0];
         if (active) sel.value = String(active.id);
@@ -3205,14 +3238,50 @@
 
     async function loadPrintScores() {
       const sel = document.getElementById('printExamFilter');
-      const examId = sel && sel.value;
-      if (!examId || !staffToken) {
+      const val = sel && sel.value;
+      if (!val || !staffToken) {
         currentPrintScores = null;
         renderPrintPreview();
         return;
       }
-      const res = await fetch(`/api/guru/exams/${encodeURIComponent(examId)}/scores`, { headers: authHeaders() });
-      currentPrintScores = res.ok ? await res.json() : null;
+      if (val.startsWith('SESSION|')) {
+        const [, date, sessionName] = val.split('|');
+        const exams = ((currentOverview && currentOverview.exams) || [])
+          .filter(e => e.exam_date === date && e.session_name === sessionName);
+        const results = await Promise.all(exams.map(async (e) => {
+          const r = await fetch(`/api/guru/exams/${encodeURIComponent(e.id)}/scores`, { headers: authHeaders() });
+          if (!r.ok) return null;
+          return r.json();
+        }));
+        const valid = results.filter(Boolean);
+        const combined = [];
+        const subjects = [];
+        for (const d of valid) {
+          const subj = (d.exam && d.exam.subject) || '-';
+          if (subj && !subjects.includes(subj)) subjects.push(subj);
+          for (const s of (d.scores || [])) {
+            combined.push({ ...s, exam_subject: subj });
+          }
+        }
+        combined.sort((a, b) =>
+          String(a.class_name || '').localeCompare(String(b.class_name || ''), 'id', { numeric: true })
+          || String(a.exam_number || '').localeCompare(String(b.exam_number || ''), 'id', { numeric: true })
+        );
+        currentPrintScores = {
+          mode: 'SESSION',
+          key: val,
+          date,
+          sessionName,
+          subjects: subjects.sort((a, b) => a.localeCompare(b, 'id')),
+          title: (valid[0] && valid[0].exam && valid[0].exam.title) || 'Ujian Sekolah',
+          scores: combined
+        };
+        renderPrintPreview();
+        return;
+      }
+      const res = await fetch(`/api/guru/exams/${encodeURIComponent(val)}/scores`, { headers: authHeaders() });
+      const data = res.ok ? await res.json() : null;
+      currentPrintScores = data ? { ...data, mode: 'EXAM', key: String(val) } : null;
       renderPrintPreview();
     }
 
@@ -3223,8 +3292,8 @@
       if (examGroup) examGroup.style.display = docType === 'DAFTAR_NILAI' ? '' : 'none';
       if (docType === 'DAFTAR_NILAI') {
         populatePrintExamFilter();
-        const selExamId = document.getElementById('printExamFilter')?.value;
-        if (selExamId && (!currentPrintScores || !currentPrintScores.exam || String(currentPrintScores.exam.id) !== String(selExamId))) {
+        const selVal = document.getElementById('printExamFilter')?.value;
+        if (selVal && (!currentPrintScores || String(currentPrintScores.key) !== String(selVal))) {
           document.getElementById('printSheetArea').innerHTML = '<div class="notice" style="margin:16px;">Memuat daftar nilai ujian…</div>';
           loadPrintScores();
           return;
@@ -3254,7 +3323,10 @@
       const container = document.getElementById('printSheetArea');
 
       if (docType === 'DAFTAR_NILAI') {
-        const scExam = (currentPrintScores && currentPrintScores.exam) || exam;
+        const isSessionMode = Boolean(currentPrintScores && currentPrintScores.mode === 'SESSION');
+        const scExam = isSessionMode
+          ? { title: currentPrintScores.title, subject: (currentPrintScores.subjects || []).join(', ') || '-', exam_date: currentPrintScores.date, session_name: currentPrintScores.sessionName }
+          : ((currentPrintScores && currentPrintScores.exam) || exam);
         const rawScores = (currentPrintScores && currentPrintScores.scores) || [];
         const allowedIds = isPrintPickMode() ? new Set(students.map(s => Number(s.id))) : null;
         const filtered = rawScores.filter(s => {
@@ -3268,27 +3340,28 @@
         const maxSc = nums.length ? Math.max(...nums) : '-';
         const minSc = nums.length ? Math.min(...nums) : '-';
         const statusLabel = (st) => st === 'FINISHED' ? 'Selesai' : st === 'WORKING' ? 'Mengerjakan' : st === 'LOCKED' ? 'Terkunci' : 'Belum login';
+        const colSpanEmpty = isSessionMode ? 9 : 9;
         const rows = filtered.length ? filtered.map((s, i) => `
           <tr>
             <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
             <td style="border:1px solid #000;padding:6px;"><b>${esc(s.exam_number)}</b></td>
             <td style="border:1px solid #000;padding:6px;">${esc(s.full_name)}</td>
             <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.class_name)}</td>
-            <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(s.room)}</td>
+            <td style="border:1px solid #000;text-align:center;padding:6px;">${isSessionMode ? esc(s.exam_subject || '-') : esc(s.room)}</td>
             <td style="border:1px solid #000;text-align:center;padding:6px;">${statusLabel(s.status)}</td>
             <td style="border:1px solid #000;text-align:center;padding:6px;">${s.correct_pg}</td>
             <td style="border:1px solid #000;text-align:center;padding:6px;">${s.wrong_pg}</td>
             <td style="border:1px solid #000;text-align:center;padding:6px;font-weight:800;">${s.score}</td>
           </tr>`).join('')
-          : `<tr><td colspan="9" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Belum ada siswa yang login pada paket ujian ini untuk filter yang dipilih.</td></tr>`;
+          : `<tr><td colspan="${colSpanEmpty}" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Belum ada siswa yang login pada ${isSessionMode ? 'sesi' : 'paket ujian'} ini untuk filter yang dipilih.</td></tr>`;
 
         container.innerHTML = `
-          ${renderKopSurat('DAFTAR NILAI HASIL UJIAN CBT (PILIHAN GANDA)')}
+          ${renderKopSurat(isSessionMode ? `DAFTAR NILAI HASIL UJIAN CBT — ${esc(scExam.session_name || '')}` : 'DAFTAR NILAI HASIL UJIAN CBT (PILIHAN GANDA)')}
           <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
             <div>
               <div><b>Kegiatan Ujian:</b> ${esc(scExam.title || '-')}</div>
               <div><b>Mata Pelajaran:</b> ${esc(scExam.subject || '-')}</div>
-              <div><b>Jumlah Soal PG:</b> ${currentPrintScores ? currentPrintScores.pgCount : 0} butir</div>
+              <div><b>${isSessionMode ? 'Jumlah Peserta:' : 'Jumlah Soal PG:'}</b> ${isSessionMode ? `${filtered.length} siswa` : `${currentPrintScores ? currentPrintScores.pgCount : 0} butir`}</div>
             </div>
             <div>
               <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
@@ -3303,7 +3376,7 @@
                 <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
                 <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
                 <th style="border:1px solid #000;padding:7px;text-align:center;">Kelas</th>
-                <th style="border:1px solid #000;padding:7px;text-align:center;">Ruang</th>
+                <th style="border:1px solid #000;padding:7px;text-align:center;">${isSessionMode ? 'Mata Pelajaran' : 'Ruang'}</th>
                 <th style="border:1px solid #000;padding:7px;text-align:center;">Status</th>
                 <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Benar</th>
                 <th style="border:1px solid #000;padding:7px;text-align:center;width:54px;">Salah</th>

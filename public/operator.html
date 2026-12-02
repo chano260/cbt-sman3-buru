@@ -111,7 +111,7 @@
               <div class="card-title">Siswa login per sesi</div>
               <p class="card-sub">Peserta yang sudah login di aplikasi ini dibanding jumlah peserta jadwal. Siswa yang ujian lewat SMANTRI CBT terhitung belum login.</p>
             </div>
-            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="monSessionKey = null; monShowPastDays = false; loadOverview()" aria-label="Tanggal ujian"></select>
+            <select id="loginStatsDate" class="input input-sm" style="width:auto;" onchange="monSessionKey = null; loadOverview()" aria-label="Tanggal ujian"></select>
           </div>
           <div id="loginStatsGrid" class="login-stats-grid"></div>
         </div>
@@ -1523,15 +1523,9 @@
       return words.every(w => text.includes(w));
     }
 
-    let monSessionKey = null; // null = ikuti sesi aktif hari ini
-    let monShowPastDays = false;
+    let monSessionKey = null; // null = ikuti sesi aktif pada tanggal yang dipilih
     function selectMonitorSession(key) {
       monSessionKey = key;
-      renderMonitoringTable();
-    }
-    function toggleMonitorPastDays() {
-      monShowPastDays = !monShowPastDays;
-      if (!monShowPastDays) monSessionKey = null;
       renderMonitoringTable();
     }
 
@@ -1613,10 +1607,7 @@
         || (document.getElementById('loginStatsDate') && document.getElementById('loginStatsDate').value)
         || (currentOverview && currentOverview.today) || '';
       const groups = groupMonitoringBySession(byClass, examsById, targetDate, allExams);
-      const dateGroups = targetDate ? groups.filter(g => g.date === targetDate) : groups;
-      const pastGroups = targetDate ? groups.filter(g => g.date !== targetDate) : [];
-      // Bawaan: selalu ikuti tanggal yang dipilih (tidak pernah jatuh ke daftar hari lama bila masih kosong)
-      const visibleTabs = monShowPastDays ? groups : dateGroups;
+      const visibleTabs = targetDate ? groups.filter(g => g.date === targetDate) : groups;
       if (monSessionKey && monSessionKey !== 'ALL' && !visibleTabs.some(g => g.key === monSessionKey)) monSessionKey = null;
       const selected = monSessionKey || defaultMonitorSession(visibleTabs);
       const searching = query.trim() !== '';
@@ -1625,12 +1616,8 @@
       const hari = (d) => { const x = new Date(`${d}T00:00:00`); return isNaN(x) ? (d || '') : x.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' }); };
       const groupLabel = (g) => `${g.session}${g.times.length ? ' · ' + g.times.map(jam).join(', ') : ''}${g.isToday ? '' : ' · ' + hari(g.date)}`;
       if (tabs) {
-        const tabBtns = visibleTabs.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
-          ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`);
-        if (pastGroups.length) {
-          tabBtns.push(`<button type="button" class="mon-tab" onclick="toggleMonitorPastDays()">${monShowPastDays ? 'Kembali ke tanggal ini' : `Riwayat hari lain (${pastGroups.length})`}</button>`);
-        }
-        tabs.innerHTML = tabBtns.join('');
+        tabs.innerHTML = visibleTabs.map(g => `<button type="button" class="mon-tab${selected === g.key ? ' is-active' : ''}${g.active ? ' is-live' : ''}" onclick="selectMonitorSession('${escJs(g.key)}')" title="${esc(g.subjects.join(', '))}">
+          ${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))} <span class="mon-tab-count">${g.rows.length}</span>${g.locked ? `<span class="mon-tab-locked">${g.locked} terkunci</span>` : ''}</button>`).join('');
       }
 
       // Saat mencari: cari di semua sesi supaya siswa langsung ketemu
@@ -2372,7 +2359,6 @@
       const res = await fetch(`/api/operator/exams/${id}/deactivate`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       monSessionKey = null;
-      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian', 'warning');
       cbtAlert(`Ujian ${subject} dimatikan.`, 'success');
@@ -2388,7 +2374,6 @@
       });
       const data = await res.json();
       monSessionKey = null;
-      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan ujian sesi ini', 'warning');
       cbtAlert(`${data.deactivated.length} ujian di ${session} dimatikan.`, 'success');
@@ -2400,7 +2385,6 @@
       const res = await fetch('/api/operator/exams/deactivate-all', { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       monSessionKey = null;
-      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mematikan token', 'warning');
       cbtAlert(data.deactivated ? `${data.deactivated} ujian dimatikan. Semua token mati.` : 'Tidak ada ujian yang sedang aktif.', 'success');
@@ -2420,7 +2404,6 @@
       });
       const data = await res.json();
       monSessionKey = null;
-      monShowPastDays = false;
       loadOverview();
       if (!res.ok) return cbtAlert(data.error || 'Gagal mengaktifkan jadwal sesi ini');
       const notes = [`${data.activated.length} jadwal aktif. Token tampil di daftar jadwal dan di menu Pantauan & token.`];
@@ -2444,7 +2427,6 @@
         cbtAlert(`Paket ujian diaktifkan. ${data.autoCopiedQuestions} butir soal disalin otomatis dari bank soal yang tersedia.`, 'success');
       }
       monSessionKey = null;
-      monShowPastDays = false;
       loadOverview();
     }
 

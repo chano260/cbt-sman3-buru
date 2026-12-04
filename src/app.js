@@ -359,7 +359,7 @@ function pgScore(correct, total) {
 }
 
 // Hitung lama mengerjakan, keterlambatan masuk, serta penanda selesai terlalu cepat / masuk telat
-function sessionTimingMetrics(session, exam, minFinishSeconds = 600) {
+function sessionTimingMetrics(session, exam, minFinishSeconds = 600, lateThresholdMinutes = 10) {
   const startMs = Date.parse(session && session.started_at);
   let durationUsedSeconds = 0;
   let lateMinutes = 0;
@@ -383,17 +383,18 @@ function sessionTimingMetrics(session, exam, minFinishSeconds = 600) {
     && (!session.finish_reason || session.finish_reason === 'SUBMIT')
     && durationUsedSeconds < fastThreshold
   );
+  const lateMinReq = Math.max(1, Number(lateThresholdMinutes) || 10);
   return {
     started_at: session ? session.started_at : null,
     finished_at: session ? session.finished_at : null,
     duration_used_seconds: durationUsedSeconds,
     late_minutes: lateMinutes,
     is_fast_finish: isFastFinish,
-    is_late_entry: lateMinutes >= 15
+    is_late_entry: lateMinutes >= lateMinReq
   };
 }
 
-function calculateExamScores(db, examId, minFinishSeconds = 600) {
+function calculateExamScores(db, examId, minFinishSeconds = 600, lateThresholdMinutes = 10) {
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(examId);
   if (!exam) return { exam: null, pgCount: 0, esaiCount: 0, scores: [] };
 
@@ -474,7 +475,7 @@ function calculateExamScores(db, examId, minFinishSeconds = 600) {
     }
     const wrong = Math.max(0, answeredPg - correct);
     const rawScore = pgScore(correct, pgCount);
-    const timing = sessionTimingMetrics(sess, exam, minFinishSeconds);
+    const timing = sessionTimingMetrics(sess, exam, minFinishSeconds, lateThresholdMinutes);
 
     return {
       student_id: student.id,
@@ -1191,6 +1192,10 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     const durMin = Number(exam && exam.duration_minutes) || 90;
     const minM = Math.min(cfg.minFinishMinutes, Math.max(0, Math.floor(durMin / 2)));
     return Math.max(0, minM * 60);
+  }
+  function lateThresholdMinutes() {
+    const { maxLateMinutes } = antiCheatConfig();
+    return maxLateMinutes > 0 ? Math.min(10, maxLateMinutes) : 10;
   }
   function entryBlockReason(exam) {
     if (!exam) return null;
@@ -2678,7 +2683,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     if (!row || !row.session_id) return row;
     const s = db.prepare('SELECT s.*, e.duration_minutes, e.exam_date, e.start_time, e.activated_at FROM exam_sessions s JOIN exams e ON e.id = s.exam_id WHERE s.id = ?').get(row.session_id);
     if (!s) return row;
-    const timing = sessionTimingMetrics(s, s, effectiveMinFinishSeconds(s));
+    const timing = sessionTimingMetrics(s, s, effectiveMinFinishSeconds(s), lateThresholdMinutes());
     return {
       ...row,
       ...timing,
@@ -2906,12 +2911,15 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       });
     }
     const session = opened.session;
+    const timing = sessionTimingMetrics(session, activeExam, effectiveMinFinishSeconds(activeExam), lateThresholdMinutes());
 
     res.json({
       sessionId: session.id,
       sessionToken: opened.sessionToken,
       status: session.status,
       need_token_reverify: session.need_token_reverify,
+      late_minutes: timing.late_minutes,
+      is_late_entry: timing.is_late_entry,
       student: {
         id: student.id,
         exam_number: student.exam_number,
@@ -3019,12 +3027,15 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       });
     }
     const session = opened.session;
+    const timing = sessionTimingMetrics(session, activeExam, effectiveMinFinishSeconds(activeExam), lateThresholdMinutes());
 
     res.json({
       sessionId: session.id,
       sessionToken: opened.sessionToken,
       status: session.status,
       need_token_reverify: session.need_token_reverify,
+      late_minutes: timing.late_minutes,
+      is_late_entry: timing.is_late_entry,
       student: {
         id: student.id,
         exam_number: student.exam_number,
@@ -3105,7 +3116,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     // Jika siswa sempat berlama-lama di layar token sebelum mulai soal (0 jawaban tersimpan & belum ada deadline khusus),
     // hitung mulai pengerjaan saat token pertama kali diverifikasi agar minimal waktu mengerjakan tetap berjalan penuh.
     const ansCount = db.prepare('SELECT COUNT(*) AS c FROM answers WHERE session_id = ?').get(session.id).c;
+    let effectiveStartedAt = session.started_at;
     if (session.need_token_reverify && ansCount === 0 && !session.deadline_at) {
+      effectiveStartedAt = nowIso;
       db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 0, started_at = ?, last_activity_at = ? WHERE id = ?").run(
         nowIso,
         nowIso,
@@ -3117,7 +3130,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         session.id
       );
     }
-    res.json({ ok: true, status: 'WORKING' });
+    const timing = sessionTimingMetrics({ ...session, started_at: effectiveStartedAt }, activeExam, effectiveMinFinishSeconds(activeExam), lateThresholdMinutes());
+    res.json({ ok: true, status: 'WORKING', late_minutes: timing.late_minutes, is_late_entry: timing.is_late_entry });
   });
 
   // Verifikasi Token 15-Menit Terbaru saat siswa selesai gangguan / dibuka kuncinya di tengah ujian

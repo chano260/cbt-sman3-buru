@@ -163,11 +163,26 @@ test('anti-cheat: overview operator & ruang pengawas menandai selesai cepat dan 
   assert.equal(pwRow.is_fast_finish, true);
   assert.equal(pwRow.is_late_entry, true);
   assert.ok(pwRow.late_minutes >= 15);
+
+  // Siswa kedua masuk saat ujian sudah lewat 20 menit -> respons login ikut menandai is_late_entry
+  const stLate = students[1];
+  const lateLogin = await req('POST', '/api/ujian/login', {
+    exam_number: stLate.exam_number, password: stLate.password, token: exam.token
+  });
+  assert.equal(lateLogin.status, 200);
+  assert.equal(lateLogin.data.is_late_entry, true);
+  assert.ok(lateLogin.data.late_minutes >= 19);
 });
 
-test('anti-cheat: ujian.html menyertakan acak opsi PG dan hitung mundur waktu minimal', () => {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'ujian.html'), 'utf8');
-  assert.match(html, /canShuffleOpts/);
-  assert.match(html, /orderedOpts/);
-  assert.match(html, /minFinishWaitRemaining/);
+test('anti-cheat: ujian.html, operator.html, dan pengawas.html menyertakan pop-up masuk telat, acak opsi PG, dan hitung mundur waktu minimal', () => {
+  const ujianHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'ujian.html'), 'utf8');
+  const opHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'operator.html'), 'utf8');
+  const pwHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'pengawas.html'), 'utf8');
+  assert.match(ujianHtml, /canShuffleOpts/);
+  assert.match(ujianHtml, /orderedOpts/);
+  assert.match(ujianHtml, /minFinishWaitRemaining/);
+  assert.match(ujianHtml, /maybePopupLateEntry/);
+  assert.match(ujianHtml, /maybePopupEntryBlocked/);
+  assert.match(opHtml, /alertNewLateEntries/);
+  assert.match(pwHtml, /cbt_pw_late_alerted/);
 });

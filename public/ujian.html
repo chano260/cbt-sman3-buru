@@ -664,6 +664,22 @@
       });
     }
 
+    function maybePopupEntryBlocked(res, data) {
+      if (res && res.status === 403 && data && data.code === 'ENTRY_CLOSED') {
+        cbtAlert(data.error || 'Pintu masuk ujian sudah ditutup.', 'warning', 'Masuk Terlambat Ditolak');
+      }
+    }
+
+    function maybePopupLateEntry(data) {
+      if (data && data.is_late_entry) {
+        cbtAlert(
+          'Anda login melewati jam mulai ujian bersama (+' + (data.late_minutes || 0) + ' menit).\n\nKeterlambatan masuk ini otomatis dicatat oleh sistem sebagai indikasi kecurangan dan dilaporkan ke Pengawas & Operator.',
+          'warning',
+          'Peringatan: Masuk Lewat Dari Jam Ujian'
+        );
+      }
+    }
+
     async function submitLoginAccount() {
       const exam_number = (document.getElementById('loginExamNo').value || '').trim();
       const password = (document.getElementById('loginPassword').value || '').trim();
@@ -686,6 +702,7 @@
         if (!res.ok) {
           errEl.textContent = data.error || 'ID Peserta atau Kata Sandi salah.';
           errEl.style.display = 'block';
+          maybePopupEntryBlocked(res, data);
           return;
         }
 
@@ -717,6 +734,7 @@
           }
           if (pickBox) pickBox.style.display = 'block';
           showScreen('screenConfirmData');
+        if (!data.need_token_reverify) maybePopupLateEntry(data);
           return;
         }
 
@@ -732,6 +750,7 @@
         }
 
         showScreen('screenConfirmData');
+        if (!data.need_token_reverify) maybePopupLateEntry(data);
       } catch (err) {
         errEl.textContent = 'Gagal terhubung ke server CBT.';
         errEl.style.display = 'block';
@@ -922,6 +941,7 @@
         showScreen('screenExam');
         examActive = true;
         startTimersAndSecurityWatch();
+        maybePopupLateEntry(data);
       } catch (err) {
         closeModalConfirmStartTest();
         if (btn) btn.disabled = false;
@@ -1030,6 +1050,7 @@
       if (!res.ok) {
         errEl.textContent = data.error || 'Gagal memulai ujian';
         errEl.style.display = 'block';
+        maybePopupEntryBlocked(res, data);
         return;
       }
 
@@ -1044,6 +1065,7 @@
       showScreen('screenExam');
       examActive = true;
       startTimersAndSecurityWatch();
+      maybePopupLateEntry(data);
     }
 
     async function loadExamSession() {

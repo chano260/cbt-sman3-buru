@@ -326,6 +326,23 @@
       }
 
       const students = data.students || [];
+      if (data.activeExam) {
+        let seen = [];
+        try { seen = JSON.parse(sessionStorage.getItem('cbt_pw_late_alerted') || '[]'); } catch {}
+        const seenSet = new Set(seen.map(String));
+        const newLate = students.filter(s => s.session_id && s.is_late_entry && !seenSet.has(String(s.session_id)));
+        if (newLate.length) {
+          newLate.forEach(s => seenSet.add(String(s.session_id)));
+          try { sessionStorage.setItem('cbt_pw_late_alerted', JSON.stringify([...seenSet].slice(-200))); } catch {}
+          const lines = newLate.slice(0, 8).map(s => `• ${s.full_name} (Meja ${s.seat_number} · ${s.class_name}) — telat +${s.late_minutes} mnt`);
+          if (newLate.length > 8) lines.push(`...dan ${newLate.length - 8} siswa lainnya.`);
+          cbtAlert(
+            `Terdeteksi ${newLate.length} siswa login lewat dari jam mulai ujian (terindikasi nyontek):\n\n${lines.join('\n')}`,
+            'warning',
+            'Peringatan: Siswa Masuk Terlambat'
+          );
+        }
+      }
       const lockedStudents = students.filter(s => s.status === 'LOCKED');
       const alertBox = document.getElementById('lockedAlertArea');
 

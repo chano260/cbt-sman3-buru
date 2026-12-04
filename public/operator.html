@@ -1239,6 +1239,26 @@
       }
     }
 
+    function alertNewLateEntries(data) {
+      const activeIds = new Set((data.exams || []).filter(e => e.is_active).map(e => e.id));
+      let seen = [];
+      try { seen = JSON.parse(sessionStorage.getItem('cbt_op_late_alerted') || '[]'); } catch {}
+      const seenSet = new Set(seen.map(String));
+      const newLate = (data.monitoring || []).filter(m =>
+        m.session_id && m.is_late_entry && activeIds.has(m.exam_id) && !seenSet.has(String(m.session_id))
+      );
+      if (!newLate.length) return;
+      newLate.forEach(m => seenSet.add(String(m.session_id)));
+      try { sessionStorage.setItem('cbt_op_late_alerted', JSON.stringify([...seenSet].slice(-200))); } catch {}
+      const lines = newLate.slice(0, 8).map(m => `• ${m.full_name} (${m.class_name} · ${m.room}) — telat +${m.late_minutes} mnt`);
+      if (newLate.length > 8) lines.push(`...dan ${newLate.length - 8} siswa lainnya.`);
+      cbtAlert(
+        `Terdeteksi ${newLate.length} siswa login lewat dari jam mulai ujian (terindikasi nyontek):\n\n${lines.join('\n')}\n\nLihat penanda "⏰ Telat" pada tabel Pemantauan.`,
+        'warning',
+        'Peringatan: Siswa Masuk Terlambat'
+      );
+    }
+
     async function loadOverview() {
       if (!staffToken) return;
       loadBackupStatus();
@@ -1258,6 +1278,7 @@
       if (res.ok) document.getElementById('loginOverlay').style.display = 'none';
       const data = await res.json();
       currentOverview = data;
+      alertNewLateEntries(data);
 
       const port = window.location.port ? ':' + window.location.port : '';
       document.getElementById('opIpChip').textContent = `Server: ${data.baseUrl || ('http://' + data.lanIp + port)}`;

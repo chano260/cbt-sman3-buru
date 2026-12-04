@@ -409,6 +409,7 @@
                 <option value="KARTU_MEJA">4. Kartu meja ujian (ditempel di meja)</option>
                 <option value="QR_SEB">5. Kartu meja iPhone / iPad (Safe Exam Browser)</option>
                 <option value="DAFTAR_NILAI">6. Daftar nilai hasil ujian (PG)</option>
+                <option value="REKAP_INDIKASI">7. Rekap siswa terlambat masuk & cepat selesai / keluar</option>
               </select>
             </div>
             <div class="form-group" id="printExamFilterGroup" style="display:none;">
@@ -1792,6 +1793,14 @@
       renderMonitoringTable();
     }
 
+    function printAnomalyReport() {
+      const printBtn = document.querySelector('.nav-btn[onclick*="tab-print"]');
+      const docSel = document.getElementById('printDocType');
+      if (docSel) docSel.value = 'REKAP_INDIKASI';
+      switchTab('tab-print', printBtn);
+      if (typeof renderPrintPreview === 'function') renderPrintPreview();
+    }
+
     function downloadAnomalyCsv() {
       const flagged = (currentMonitoringList || []).filter(m => matchesAlertFilter(m, 'FLAGGED'));
       if (!flagged.length) return cbtAlert('Belum ada siswa yang terindikasi terlambat masuk, selesai cepat, atau keluar aplikasi.');
@@ -1839,7 +1848,8 @@
             <button type="button" class="btn btn-xs ${alertFilter === 'FAST' ? 'btn-primary' : 'btn-outline'}" onclick="setAlertFilter('${alertFilter === 'FAST' ? 'ALL' : 'FAST'}')">⚡ ${fastN} Selesai cepat</button>
             <button type="button" class="btn btn-xs ${alertFilter === 'EXIT' ? 'btn-primary' : 'btn-outline'}" onclick="setAlertFilter('${alertFilter === 'EXIT' ? 'ALL' : 'EXIT'}')">🚪 ${exitN} Keluar aplikasi</button>
             <button type="button" class="btn btn-xs ${alertFilter === 'FLAGGED' ? 'btn-red' : 'btn-soft'}" onclick="setAlertFilter('${alertFilter === 'FLAGGED' ? 'ALL' : 'FLAGGED'}')">Tampilkan semua (${totalFlagged})</button>
-            <button type="button" class="btn btn-xs btn-outline" onclick="downloadAnomalyCsv()" style="margin-left:auto;">Unduh rekap (.csv)</button>
+            <button type="button" class="btn btn-xs btn-outline" onclick="downloadAnomalyCsv()" style="margin-left:auto;">Unduh CSV</button>
+            <button type="button" class="btn btn-xs btn-primary" onclick="printAnomalyReport()">🖨️ Cetak rekap rapi</button>
           `;
         } else {
           anomalyBar.style.display = 'none';
@@ -3619,6 +3629,94 @@
       const docType = document.getElementById('printDocType').value;
       const examGroup = document.getElementById('printExamFilterGroup');
       if (examGroup) examGroup.style.display = docType === 'DAFTAR_NILAI' ? '' : 'none';
+      if (docType === 'REKAP_INDIKASI') {
+        const allowedIds = isPrintPickMode() ? new Set(students.map(s => Number(s.id))) : null;
+        const flagged = (currentMonitoringList || []).filter(m => {
+          if (!matchesAlertFilter(m, 'FLAGGED')) return false;
+          if (roomVal !== 'ALL' && m.room !== roomVal) return false;
+          if (classVal !== 'ALL' && m.class_name !== classVal) return false;
+          if (allowedIds && !allowedIds.has(Number(m.student_id))) return false;
+          return true;
+        }).sort((a, b) => {
+          const scoreOf = (x) => (x.is_late_entry ? 2 : 0) + (x.is_fast_finish ? 2 : 0) + (Number(x.violation_count || 0) > 0 ? 1 : 0);
+          return scoreOf(b) - scoreOf(a) || (b.late_minutes || 0) - (a.late_minutes || 0);
+        });
+        const lateN = flagged.filter(m => m.is_late_entry).length;
+        const fastN = flagged.filter(m => m.is_fast_finish).length;
+        const exitN = flagged.filter(m => Number(m.violation_count || 0) > 0).length;
+        const fmtJam = (iso) => {
+          if (!iso) return '-';
+          const d = new Date(iso);
+          return isNaN(d) ? '-' : d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jayapura', hour: '2-digit', minute: '2-digit', hour12: false });
+        };
+        const rows = flagged.length ? flagged.map((m, i) => {
+          const ket = [];
+          if (m.is_late_entry) ket.push(`Terlambat masuk +${m.late_minutes || 0} menit`);
+          if (m.is_fast_finish) ket.push('Selesai cepat');
+          if (Number(m.violation_count || 0) > 0) ket.push(`Keluar aplikasi ${m.violation_count}×`);
+          const dur = typeof m.duration_used_seconds === 'number' ? formatUsedDuration(m.duration_used_seconds) : '-';
+          return `
+            <tr>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
+              <td style="border:1px solid #000;padding:6px;"><b>${esc(m.exam_number)}</b></td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.full_name)}</td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.class_name)} · ${esc(m.room)}</td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.exam_subject || '-')}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${fmtJam(m.started_at)} WIT</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(dur)}</td>
+              <td style="border:1px solid #000;padding:6px;font-weight:${m.is_late_entry && m.is_fast_finish ? '800' : '500'};">${esc(ket.join('; '))}</td>
+            </tr>`;
+        }).join('') : `<tr><td colspan="8" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Tidak ada siswa yang terindikasi terlambat masuk, selesai cepat, atau keluar aplikasi untuk filter yang dipilih.</td></tr>`;
+
+        const todayStr = (currentOverview && currentOverview.today) || new Date().toISOString().slice(0, 10);
+        container.innerHTML = `
+          <div>
+            ${renderKopSurat('LAPORAN SISWA TERLAMBAT MASUK & CEPAT SELESAI / KELUAR')}
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
+              <div>
+                <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
+                <div><b>Tanggal Cetak:</b> ${esc(formatHariTanggal(todayStr))}</div>
+              </div>
+              <div>
+                <div><b>Total Terindikasi:</b> ${flagged.length} siswa</div>
+                <div><b>Rincian:</b> ${lateN} terlambat masuk · ${fastN} selesai cepat · ${exitN} keluar aplikasi</div>
+              </div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;border:1px solid #000;font-size:12px;">
+              <thead>
+                <tr style="background:#f1f5f9;">
+                  <th style="border:1px solid #000;padding:7px;text-align:center;width:34px;">No</th>
+                  <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
+                  <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
+                  <th style="border:1px solid #000;padding:7px;">Kelas / Ruang</th>
+                  <th style="border:1px solid #000;padding:7px;">Mata Pelajaran</th>
+                  <th style="border:1px solid #000;padding:7px;text-align:center;">Jam Masuk</th>
+                  <th style="border:1px solid #000;padding:7px;text-align:center;">Lama Kerja</th>
+                  <th style="border:1px solid #000;padding:7px;">Keterangan Indikasi</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
+              <div style="text-align:center;min-width:220px;">
+                Mengetahui,<br>
+                <b>${esc(kepsek)}</b>
+                <br><br><br><br>
+                ( .................................................... )<br>
+                NIP. .................................................
+              </div>
+              <div style="text-align:center;min-width:220px;">
+                Kabupaten Buru, ${esc(todayStr)}<br>
+                <b>Operator / Panitia Ujian CBT,</b>
+                <br><br><br><br>
+                ( .................................................... )<br>
+                NIP. .................................................
+              </div>
+            </div>
+          </div>`;
+        return;
+      }
+
       if (docType === 'DAFTAR_NILAI') {
         populatePrintExamFilter();
         const selVal = document.getElementById('printExamFilter')?.value;
@@ -3650,6 +3748,94 @@
           <div style="font-size:8px;font-weight:800;margin-top:2px;">${labelAndroid}</div>
         </div>`;
       const container = document.getElementById('printSheetArea');
+
+      if (docType === 'REKAP_INDIKASI') {
+        const allowedIds = isPrintPickMode() ? new Set(students.map(s => Number(s.id))) : null;
+        const flagged = (currentMonitoringList || []).filter(m => {
+          if (!matchesAlertFilter(m, 'FLAGGED')) return false;
+          if (roomVal !== 'ALL' && m.room !== roomVal) return false;
+          if (classVal !== 'ALL' && m.class_name !== classVal) return false;
+          if (allowedIds && !allowedIds.has(Number(m.student_id))) return false;
+          return true;
+        }).sort((a, b) => {
+          const scoreOf = (x) => (x.is_late_entry ? 2 : 0) + (x.is_fast_finish ? 2 : 0) + (Number(x.violation_count || 0) > 0 ? 1 : 0);
+          return scoreOf(b) - scoreOf(a) || (b.late_minutes || 0) - (a.late_minutes || 0);
+        });
+        const lateN = flagged.filter(m => m.is_late_entry).length;
+        const fastN = flagged.filter(m => m.is_fast_finish).length;
+        const exitN = flagged.filter(m => Number(m.violation_count || 0) > 0).length;
+        const fmtJam = (iso) => {
+          if (!iso) return '-';
+          const d = new Date(iso);
+          return isNaN(d) ? '-' : d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jayapura', hour: '2-digit', minute: '2-digit', hour12: false });
+        };
+        const rows = flagged.length ? flagged.map((m, i) => {
+          const ket = [];
+          if (m.is_late_entry) ket.push(`Terlambat masuk +${m.late_minutes || 0} menit`);
+          if (m.is_fast_finish) ket.push('Selesai cepat');
+          if (Number(m.violation_count || 0) > 0) ket.push(`Keluar aplikasi ${m.violation_count}×`);
+          const dur = typeof m.duration_used_seconds === 'number' ? formatUsedDuration(m.duration_used_seconds) : '-';
+          return `
+            <tr>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${i + 1}</td>
+              <td style="border:1px solid #000;padding:6px;"><b>${esc(m.exam_number)}</b></td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.full_name)}</td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.class_name)} · ${esc(m.room)}</td>
+              <td style="border:1px solid #000;padding:6px;">${esc(m.exam_subject || '-')}</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${fmtJam(m.started_at)} WIT</td>
+              <td style="border:1px solid #000;text-align:center;padding:6px;">${esc(dur)}</td>
+              <td style="border:1px solid #000;padding:6px;font-weight:${m.is_late_entry && m.is_fast_finish ? '800' : '500'};">${esc(ket.join('; '))}</td>
+            </tr>`;
+        }).join('') : `<tr><td colspan="8" style="border:1px solid #000;text-align:center;padding:16px;color:#475569;">Tidak ada siswa yang terindikasi terlambat masuk, selesai cepat, atau keluar aplikasi untuk filter yang dipilih.</td></tr>`;
+
+        const todayStr = (currentOverview && currentOverview.today) || new Date().toISOString().slice(0, 10);
+        container.innerHTML = `
+          <div>
+            ${renderKopSurat('LAPORAN SISWA TERLAMBAT MASUK & CEPAT SELESAI / KELUAR')}
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:12px;gap:12px;">
+              <div>
+                <div><b>Ruang / Kelas:</b> ${roomLabel}</div>
+                <div><b>Tanggal Cetak:</b> ${esc(formatHariTanggal(todayStr))}</div>
+              </div>
+              <div>
+                <div><b>Total Terindikasi:</b> ${flagged.length} siswa</div>
+                <div><b>Rincian:</b> ${lateN} terlambat masuk · ${fastN} selesai cepat · ${exitN} keluar aplikasi</div>
+              </div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;border:1px solid #000;font-size:12px;">
+              <thead>
+                <tr style="background:#f1f5f9;">
+                  <th style="border:1px solid #000;padding:7px;text-align:center;width:34px;">No</th>
+                  <th style="border:1px solid #000;padding:7px;">No. Peserta</th>
+                  <th style="border:1px solid #000;padding:7px;">Nama Lengkap Siswa</th>
+                  <th style="border:1px solid #000;padding:7px;">Kelas / Ruang</th>
+                  <th style="border:1px solid #000;padding:7px;">Mata Pelajaran</th>
+                  <th style="border:1px solid #000;padding:7px;text-align:center;">Jam Masuk</th>
+                  <th style="border:1px solid #000;padding:7px;text-align:center;">Lama Kerja</th>
+                  <th style="border:1px solid #000;padding:7px;">Keterangan Indikasi</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
+              <div style="text-align:center;min-width:220px;">
+                Mengetahui,<br>
+                <b>${esc(kepsek)}</b>
+                <br><br><br><br>
+                ( .................................................... )<br>
+                NIP. .................................................
+              </div>
+              <div style="text-align:center;min-width:220px;">
+                Kabupaten Buru, ${esc(todayStr)}<br>
+                <b>Operator / Panitia Ujian CBT,</b>
+                <br><br><br><br>
+                ( .................................................... )<br>
+                NIP. .................................................
+              </div>
+            </div>
+          </div>`;
+        return;
+      }
 
       if (docType === 'DAFTAR_NILAI') {
         const isSessionMode = Boolean(currentPrintScores && currentPrintScores.mode === 'SESSION');

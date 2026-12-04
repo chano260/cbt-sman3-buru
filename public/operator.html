@@ -277,6 +277,43 @@
           </div>
         </div>
 
+        <!-- KEAMANAN ANTI-CONTEK & BATAS WAKTU -->
+        <div class="card" id="antiCheatCard">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Pengamanan anti-contek &amp; batas waktu</div>
+              <p class="card-sub">Mencegah siswa mencari jawaban dulu di luar lalu masuk terlambat dan langsung menekan selesai dengan cepat. Posisi pilihan A–E juga otomatis diacak per siswa saat pengacakan soal aktif.</p>
+            </div>
+          </div>
+          <div class="form-grid" style="margin-bottom:0;">
+            <div class="form-group">
+              <label for="selMinFinish">Minimal waktu mengerjakan sebelum boleh kumpul</label>
+              <select id="selMinFinish" class="input input-sm" onchange="saveAntiCheatConfig()">
+                <option value="0">Bebas (tidak dikunci)</option>
+                <option value="10">Minimal 10 menit</option>
+                <option value="15">Minimal 15 menit (bawaan)</option>
+                <option value="20">Minimal 20 menit</option>
+                <option value="30">Minimal 30 menit</option>
+                <option value="45">Minimal 45 menit</option>
+                <option value="60">Minimal 60 menit</option>
+              </select>
+              <div class="hint">Tombol Selesai di HP siswa terkunci hingga waktu minimal terpenuhi (otomatis terhitung sejak verifikasi token soal).</div>
+            </div>
+            <div class="form-group">
+              <label for="selMaxLate">Batas toleransi keterlambatan masuk ujian baru</label>
+              <select id="selMaxLate" class="input input-sm" onchange="saveAntiCheatConfig()">
+                <option value="0">Bebas (tidak ditutup otomatis)</option>
+                <option value="10">Tutup setelah 10 menit berjalan</option>
+                <option value="15">Tutup setelah 15 menit berjalan</option>
+                <option value="20">Tutup setelah 20 menit berjalan</option>
+                <option value="30">Tutup setelah 30 menit berjalan</option>
+              </select>
+              <div class="hint">Siswa yang belum login setelah batas waktu ditolak masuk; siswa yang sudah di dalam tetap bisa melanjutkan. Operator juga bisa menutup pintu masuk secara manual per sesi di menu Pantauan ujian.</div>
+              <div id="antiCheatSavedMsg" class="saved-msg">Pengaturan anti-contek disimpan</div>
+            </div>
+          </div>
+        </div>
+
         <!-- SINKRONISASI GOOGLE SPREADSHEET (GABUNG NILAI CBT + GOOGLE FORMULIR) -->
         <div class="card" id="sheetsSyncCard">
           <div class="card-header">
@@ -1337,6 +1374,18 @@
       }
 
       currentMonitoringList = data.monitoring || [];
+      if (data.antiCheat) {
+        const sMin = document.getElementById('selMinFinish');
+        const sLate = document.getElementById('selMaxLate');
+        if (sMin && document.activeElement !== sMin) {
+          const val = String(data.antiCheat.minFinishMinutes ?? 0);
+          if ([...sMin.options].some(o => o.value === val)) sMin.value = val;
+        }
+        if (sLate && document.activeElement !== sLate) {
+          const val = String(data.antiCheat.maxLateMinutes ?? 0);
+          if ([...sLate.options].some(o => o.value === val)) sLate.value = val;
+        }
+      }
       const autoOff = document.getElementById('autoOffTime');
       if (autoOff && document.activeElement !== autoOff && typeof data.autoOffTime === 'string') autoOff.value = data.autoOffTime;
       if (data.sheetsSync) {
@@ -1605,16 +1654,64 @@
       cbtAlert(`${data.finishedSessions || 0} sesi siswa ditandai selesai.`, 'success');
     }
 
+    function formatUsedDuration(sec) {
+      const s = Number(sec);
+      if (!Number.isFinite(s) || s <= 0) return '0 mnt';
+      if (s < 60) return `${s} dtk`;
+      return `${Math.floor(s / 60)} mnt`;
+    }
+
+    async function saveAntiCheatConfig() {
+      const minFinishMinutes = Number(document.getElementById('selMinFinish')?.value || 0);
+      const maxLateMinutes = Number(document.getElementById('selMaxLate')?.value || 0);
+      const res = await fetch('/api/operator/anti-cheat-config', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ minFinishMinutes, maxLateMinutes })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyimpan pengaturan anti-contek.');
+      const msg = document.getElementById('antiCheatSavedMsg');
+      if (msg) { msg.style.display = 'block'; setTimeout(() => { msg.style.display = 'none'; }, 2400); }
+      loadOverview();
+    }
+
+    async function toggleSessionEntry(date, session, currentlyClosed) {
+      const nextClosed = !currentlyClosed;
+      const ok = await cbtConfirm({
+        title: nextClosed ? `Tutup pintu masuk ${session}?` : `Buka kembali pintu masuk ${session}?`,
+        message: nextClosed
+          ? `Siswa yang BELUM masuk pada ${formatHariTanggal(date)} · ${session} tidak akan bisa login lagi. Siswa yang sudah berada di dalam ruang ujian tetap bisa melanjutkan.`
+          : `Siswa baru pada ${formatHariTanggal(date)} · ${session} diizinkan masuk kembali.`,
+        confirmText: nextClosed ? 'Ya, tutup masuk' : 'Ya, buka masuk'
+      });
+      if (!ok) return;
+      const res = await fetch('/api/operator/sessions/toggle-entry', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ exam_date: date, session_name: session, closed: nextClosed })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal mengubah status pintu masuk sesi.');
+      await loadOverview();
+    }
+
     function monitorRowHtml(m) {
       let badge = '<span class="badge badge-idle">Belum login</span>';
       if (m.status === 'WORKING') badge = `<span class="badge badge-working"><span class="live-dot"></span>Soal ${m.current_question_number || 1}</span>`;
       // Sisa waktu siswa (termasuk tambahan dari operator)
       const leftMin = typeof m.remaining_seconds === 'number' ? Math.ceil(m.remaining_seconds / 60) : null;
+      const usedLabel = typeof m.duration_used_seconds === 'number' ? formatUsedDuration(m.duration_used_seconds) : '';
       const timeSub = m.status !== 'FINISHED' && leftMin !== null
-        ? `<div class="cell-sub ${leftMin <= 5 ? 'text-red' : ''}">sisa ${leftMin} menit${m.has_extra_time ? ' (+tambahan)' : ''}</div>`
-        : '';
+        ? `<div class="cell-sub ${leftMin <= 5 ? 'text-red' : ''}">jalan ${usedLabel} · sisa ${leftMin} menit${m.has_extra_time ? ' (+tambahan)' : ''}</div>`
+        : (m.status === 'FINISHED' && usedLabel ? `<div class="cell-sub">selesai dalam ${usedLabel}</div>` : '');
       if (m.status === 'FINISHED') badge = '<span class="badge badge-finished">Selesai</span>';
       if (m.status === 'LOCKED') badge = `<span class="badge badge-locked">${cbtIcon('lock')}Terkunci</span>`;
+
+      const flags = [];
+      if (m.is_fast_finish) flags.push(`<span class="badge badge-locked" style="font-size:10.5px;">⚡ Selesai cepat (${usedLabel})</span>`);
+      if (m.is_late_entry) flags.push(`<span class="badge badge-warn" style="font-size:10.5px;">⏰ Telat +${m.late_minutes} mnt</span>`);
+      const flagHtml = flags.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">${flags.join('')}</div>` : '';
 
       const subjBadge = (m.exam_subject && m.exam_subject !== '-')
         ? `<div class="cell-sub">${esc(m.exam_subject)}</div>`
@@ -1629,7 +1726,7 @@
             ${esc(m.class_name)}
             <div class="cell-sub">${esc(m.room)} · <button class="btn-link" onclick="openChangeClassModal(${m.student_id}, '${escJs(safeName)}', '${escJs(m.class_name)}')">pindah kelas</button></div>
           </td>
-          <td>${badge}${subjBadge}${timeSub}</td>
+          <td>${badge}${subjBadge}${timeSub}${flagHtml}</td>
           <td>
             <span class="mono">${m.answered_pg} / ${m.total_pg}</span>
             ${recentStr ? `<div class="cell-sub mono">${recentStr}</div>` : ''}
@@ -1703,6 +1800,11 @@
       }
       mBody.innerHTML = shown.map(g => {
         const unfinished = g.working + g.locked;
+        const closedSet = new Set((currentOverview && currentOverview.antiCheat && currentOverview.antiCheat.closedSessions) || []);
+        const isEntryClosed = closedSet.has(`${g.date}|${g.session}`);
+        const entryBtn = g.date && g.session
+          ? `<button type="button" class="btn btn-xs ${isEntryClosed ? 'btn-red' : 'btn-outline'}" onclick="toggleSessionEntry('${escJs(g.date)}', '${escJs(g.session)}', ${isEntryClosed})" title="Tutup pintu masuk agar siswa yang terlambat / cari jawaban di luar tidak bisa login baru">${isEntryClosed ? '🔒 Pintu masuk tertutup (Buka)' : '🔓 Tutup masuk sesi'}</button>`
+          : '';
         const finishBtn = unfinished > 0
           ? `<button type="button" class="btn btn-xs btn-primary" onclick="finishMonitoringSession('${escJs(g.date)}', '${escJs(g.session)}', ${unfinished})">✓ Selesaikan semua (${unfinished})</button>`
           : `<span class="badge badge-finished">✓ Semua selesai</span>`;
@@ -1714,7 +1816,7 @@
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="mon-group-title">${g.active ? '<span class="live-dot"></span>' : ''}${esc(groupLabel(g))}</span>
               <span class="mon-group-sub">${esc(g.subjects.join(', ') || '-')} · ${g.rows.length} siswa · ${g.working} mengerjakan · ${g.finished} selesai${g.locked ? ` · <b class="text-red">${g.locked} terkunci</b>` : ''}</span>
-              <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">${printSessionBtn}${finishBtn}</span>
+              <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">${entryBtn}${printSessionBtn}${finishBtn}</span>
             </div>
           </td></tr>
           ${g.rows.map(monitorRowHtml).join('')}`;

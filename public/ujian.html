@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body class="exambppp-body" oncontextmenu="return false;">
+<body class="exambppp-body" oncontextmenu="return false;" oncopy="return false;" oncut="return false;">
 
   <!-- ==========================================
        SCREEN 1: AKTIVASI AKUN & LOGIN (Sesuai PDF Hal 7-8)
@@ -609,6 +609,8 @@
     let essayAnswered = {};
     let currentIndex = 0;
     let remainingSeconds = 0;
+    let minFinishSeconds = 0;
+    let elapsedSeconds = 0;
     let timerInterval = null;
     let pollStatusInterval = null;
     let examActive = false;
@@ -751,7 +753,8 @@
           err.textContent = 'Silakan pilih 1 mata pelajaran / agama Anda terlebih dahulu di atas.';
           err.style.display = 'block';
         }
-        document.getElementById('electivePickBox')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        var _epBox = document.getElementById('electivePickBox');
+        if (_epBox && _epBox.scrollIntoView) _epBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
       document.getElementById('modalConfirmData').style.display = 'flex';
@@ -1051,6 +1054,9 @@
       answers = { ...(data.answers || {}), ...answerSync.pendingAnswers() };
       essayAnswered = data.essayAnswered || {};
       remainingSeconds = data.session.remaining_seconds || 5400;
+      minFinishSeconds = Number(data.session.min_finish_seconds) || 0;
+      elapsedSeconds = Number(data.session.elapsed_seconds) || 0;
+      updateFinishWaitState();
 
       document.getElementById('hdrStudentName').textContent = `${data.student.full_name} (${data.student.class_name})`;
       document.getElementById('hdrExamInfo').textContent = `${data.exam.subject} • NISN ${data.student.nisn || '-'}`;
@@ -1100,7 +1106,8 @@
       const overlay = document.getElementById('imageZoomOverlay');
       if (overlay) overlay.style.display = 'none';
     }
-    document.getElementById('activeQuestionCard')?.addEventListener('click', (e) => {
+    var _aqCard = document.getElementById('activeQuestionCard');
+    if (_aqCard) _aqCard.addEventListener('click', (e) => {
       const img = e.target && e.target.closest && e.target.closest('.q-img, .opt-img');
       if (!img) return;
       e.stopPropagation();
@@ -1213,27 +1220,46 @@
         `;
       } else {
         const selected = answers[q.id] || '';
-        // Opsi boleh hanya berupa gambar (teks kosong)
-        const optionImage = (q, letter) => (q.option_images && q.option_images[letter]) || '';
-        const opts = [
-          ['A', q.option_a],
-          ['B', q.option_b],
-          ['C', q.option_c],
-          ['D', q.option_d],
-          ['E', q.option_e]
-        ].filter(([letter, text]) => (text !== null && text !== '') || optionImage(q, letter));
+        const optionImage = (qObj, letter) => (qObj.option_images && qObj.option_images[letter]) || '';
+        const baseOpts = [
+          { origLetter: 'A', text: q.option_a, img: optionImage(q, 'A') },
+          { origLetter: 'B', text: q.option_b, img: optionImage(q, 'B') },
+          { origLetter: 'C', text: q.option_c, img: optionImage(q, 'C') },
+          { origLetter: 'D', text: q.option_d, img: optionImage(q, 'D') },
+          { origLetter: 'E', text: q.option_e, img: optionImage(q, 'E') }
+        ].filter(o => (o.text !== null && o.text !== '') || o.img);
+
+        // Acak urutan pilihan A–E per siswa jika pengacakan soal aktif, kecuali opsi yg merujuk huruf/posisi
+        const positionRefRe = /semua\s+(jawaban\s+)?(benar|salah)|di\s*atas|keduanya|\b[a-e]\s*(,|dan|&)\s*[a-e]\b/i;
+        const canShuffleOpts = Boolean(examData && examData.exam && examData.exam.shuffle_questions)
+          && baseOpts.length >= 2
+          && !baseOpts.some(o => positionRefRe.test(String(o.text || '')));
+        const orderedOpts = [...baseOpts];
+        if (canShuffleOpts) {
+          let seed = ((Number(examData.student && examData.student.id) || 1) * 31
+            + (Number(sessionId) || 1) * 7
+            + (Number(q.id) || 1) * 13) % 233280;
+          for (let i = orderedOpts.length - 1; i > 0; i--) {
+            seed = (seed * 9301 + 49297) % 233280;
+            const j = seed % (i + 1);
+            const tmp = orderedOpts[i];
+            orderedOpts[i] = orderedOpts[j];
+            orderedOpts[j] = tmp;
+          }
+        }
+        const displayLetters = ['A', 'B', 'C', 'D', 'E'];
 
         card.innerHTML = `
           <div class="q-body-text" style="line-height:1.7;font-weight:500;margin-bottom:20px;white-space:pre-line;">${renderMathHtml(q.question_text)}</div>
           ${mediaHtml}
           <div>
-            ${opts.map(([letter, text]) => `
-              <div class="exambppp-choice-row ${selected === letter ? 'selected' : ''}" onclick="selectPgAnswer(${q.id}, '${letter}')">
+            ${orderedOpts.map((opt, idx) => `
+              <div class="exambppp-choice-row ${selected === opt.origLetter ? 'selected' : ''}" onclick="selectPgAnswer(${q.id}, '${opt.origLetter}')">
                 <div class="exambppp-radio-circle">
                   <div class="exambppp-radio-dot"></div>
                 </div>
                 <div class="q-opt-text" style="flex:1;color:#1e293b;">
-                  <b style="color:#172033;margin-right:6px;">${letter}.</b> ${renderOptionHtml(text, optionImage(q, letter))}
+                  <b style="color:#172033;margin-right:6px;">${displayLetters[idx] || opt.origLetter}.</b> ${renderOptionHtml(opt.text, opt.img)}
                 </div>
               </div>
             `).join('')}
@@ -1312,8 +1338,38 @@
       }
     }
 
+    function minFinishWaitRemaining() {
+      if (!minFinishSeconds || remainingSeconds <= 0) return 0;
+      return Math.max(0, minFinishSeconds - elapsedSeconds);
+    }
+
+    function updateFinishWaitState() {
+      const btn = document.getElementById('btnFinishExam');
+      if (!btn) return;
+      const wait = minFinishWaitRemaining();
+      if (wait > 0) {
+        const m = String(Math.floor(wait / 60)).padStart(2, '0');
+        const s = String(wait % 60).padStart(2, '0');
+        btn.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Kumpulkan (${m}:${s})</span>`;
+      } else {
+        btn.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>Kumpulkan</span>`;
+      }
+    }
+
     // Modal Konfirmasi Selesai Subtes (PDF Hal 13)
     function handleFinishExamClick() {
+      const wait = minFinishWaitRemaining();
+      if (wait > 0) {
+        const m = Math.floor(wait / 60);
+        const s = wait % 60;
+        const minTotal = Math.ceil(minFinishSeconds / 60);
+        cbtAlert(
+          `Ujian belum bisa dikumpulkan karena minimal waktu mengerjakan adalah ${minTotal} menit. Silakan baca dan periksa kembali jawaban Anda.\n\nTombol kumpulkan terbuka dalam ${m > 0 ? `${m} menit ${s} detik` : `${s} detik`}.`,
+          'warning',
+          'Belum Bisa Mengumpulkan'
+        );
+        return;
+      }
       const pgQuestions = questions.filter(q => q.type === 'PG');
       const esaiQuestions = questions.filter(q => q.type === 'ESAI');
 
@@ -1402,6 +1458,8 @@
     function startTimersAndSecurityWatch() {
       if (timerInterval) clearInterval(timerInterval);
       timerInterval = setInterval(() => {
+        elapsedSeconds++;
+        updateFinishWaitState();
         if (remainingSeconds > 0) {
           remainingSeconds--;
           updateTimerDisplay();
@@ -1411,6 +1469,7 @@
         }
       }, 1000);
       updateTimerDisplay();
+      updateFinishWaitState();
 
       if (pollStatusInterval) clearInterval(pollStatusInterval);
       pollStatusInterval = setInterval(checkSessionStatusOnServer, 6000);
@@ -1432,6 +1491,11 @@
         const res = await fetch(`/api/ujian/session/${sessionId}`);
         if (!res.ok) return;
         const data = await res.json();
+        if (typeof data.session.min_finish_seconds === 'number') minFinishSeconds = data.session.min_finish_seconds;
+        if (typeof data.session.elapsed_seconds === 'number' && Math.abs(data.session.elapsed_seconds - elapsedSeconds) > 5) {
+          elapsedSeconds = data.session.elapsed_seconds;
+        }
+        updateFinishWaitState();
         // Sisa waktu mengikuti server: tambahan waktu dari operator langsung terlihat
         if (typeof data.session.remaining_seconds === 'number' && Math.abs(data.session.remaining_seconds - remainingSeconds) > 5) {
           remainingSeconds = data.session.remaining_seconds;

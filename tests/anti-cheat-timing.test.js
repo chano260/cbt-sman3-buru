@@ -1,0 +1,173 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { initDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+async function setup(t, appOpts = {}) {
+  const db = initDb(':memory:');
+  const app = createApp(db, { enforceDefaultPasswordChange: false, defaultMinFinishMinutes: 15, ...appOpts });
+  const server = app.listen(0);
+  t.after(() => { server.close(); db.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (method, url, body, headers = {}) => {
+    const res = await fetch(base + url, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, data };
+  };
+  const staffHeaders = async (username, password, role) => {
+    const { data } = await req('POST', '/api/staff/login', { username, password, role });
+    return { Authorization: `Bearer ${data.staffToken}` };
+  };
+  const op = await staffHeaders('operator', 'admin123', 'operator');
+  const pw = await staffHeaders('pengawas', 'pengawas123', 'pengawas');
+  const exam = db.prepare('SELECT * FROM exams WHERE is_active = 1 LIMIT 1').get();
+  const students = db.prepare("SELECT * FROM students WHERE class_name = 'XII IPA 1' ORDER BY id").all();
+  return { db, req, op, pw, exam, students };
+}
+
+test('anti-cheat: minFinishMinutes memblokir selesai terlalu cepat lalu mengizinkan setelah batas waktu minimal atau waktu habis', async (t) => {
+  const { db, req, op, exam, students } = await setup(t);
+  db.prepare("DELETE FROM questions WHERE exam_id = ? AND type != 'PG'").run(exam.id);
+  const st = students[0];
+
+  // Pengaturan tidak valid ditolak
+  const bad = await req('POST', '/api/operator/anti-cheat-config', { minFinishMinutes: 999, maxLateMinutes: 0 }, op);
+  assert.equal(bad.status, 400);
+
+  const login = await req('POST', '/api/ujian/login', {
+    exam_number: st.exam_number, password: st.password, token: exam.token
+  });
+  assert.equal(login.status, 200);
+  const sHeaders = { 'X-Session-Token': login.data.sessionToken };
+
+  // Baru mulai (< 15 menit): tidak boleh finish
+  const early = await req('POST', '/api/ujian/finish', { sessionId: login.data.sessionId }, sHeaders);
+  assert.equal(early.status, 400);
+  assert.equal(early.data.code, 'TOO_EARLY_FINISH');
+  assert.ok(early.data.min_finish_seconds >= 900);
+  assert.ok(early.data.wait_seconds > 0);
+
+  // Mundurkan started_at 16 menit ke belakang -> boleh finish
+  const sixteenMinAgo = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+  db.prepare('UPDATE exam_sessions SET started_at = ? WHERE id = ?').run(sixteenMinAgo, login.data.sessionId);
+  const okFinish = await req('POST', '/api/ujian/finish', { sessionId: login.data.sessionId }, sHeaders);
+  assert.equal(okFinish.status, 200);
+  assert.equal(okFinish.data.status, 'FINISHED');
+
+  // Jika waktu ujian sudah habis total (deadline lewat), tetap boleh finish walau minFinishMinutes lebih besar
+  const st2 = students[1];
+  const updCfg = await req('POST', '/api/operator/anti-cheat-config', { minFinishMinutes: 45, maxLateMinutes: 0 }, op);
+  assert.equal(updCfg.status, 200);
+  assert.equal(updCfg.data.minFinishMinutes, 45);
+  const login2 = await req('POST', '/api/ujian/login', {
+    exam_number: st2.exam_number, password: st2.password, token: exam.token
+  });
+  assert.equal(login2.status, 200);
+  const expiredDeadline = new Date(Date.now() - 5000).toISOString();
+  db.prepare('UPDATE exam_sessions SET deadline_at = ? WHERE id = ?').run(expiredDeadline, login2.data.sessionId);
+  const expiredFinish = await req('POST', '/api/ujian/finish', { sessionId: login2.data.sessionId }, {
+    'X-Session-Token': login2.data.sessionToken
+  });
+  assert.equal(expiredFinish.status, 200);
+});
+
+test('anti-cheat: tutup pintu sesi dan batas telat memblokir login baru tetapi mengizinkan sesi WORKING melanjutkan', async (t) => {
+  const { db, req, op, exam, students } = await setup(t);
+  const [stWorking, stBlockedLogin, stBlockedDirect] = students;
+
+  // stWorking masuk sebelum pintu ditutup
+  const workingRes = await req('POST', '/api/ujian/login', {
+    exam_number: stWorking.exam_number, password: stWorking.password, token: exam.token
+  });
+  assert.equal(workingRes.status, 200);
+
+  // Operator menutup pintu masuk sesi
+  const closeRes = await req('POST', '/api/operator/sessions/toggle-entry', {
+    exam_date: exam.exam_date, session_name: exam.session_name, closed: true
+  }, op);
+  assert.equal(closeRes.status, 200);
+  assert.equal(closeRes.data.closed, true);
+
+  // Siswa baru lewat login maupun start-direct ditolak 403 ENTRY_CLOSED
+  const blockedLogin = await req('POST', '/api/ujian/login', {
+    exam_number: stBlockedLogin.exam_number, password: stBlockedLogin.password, token: exam.token
+  });
+  assert.equal(blockedLogin.status, 403);
+  assert.equal(blockedLogin.data.code, 'ENTRY_CLOSED');
+
+  const blockedDirect = await req('POST', '/api/ujian/start-direct', {
+    studentId: stBlockedDirect.id, nisnLast4: stBlockedDirect.nisn.slice(-4)
+  });
+  assert.equal(blockedDirect.status, 403);
+  assert.equal(blockedDirect.data.code, 'ENTRY_CLOSED');
+
+  // Siswa yang sudah berstatus WORKING tetap bisa login/lanjut kembali
+  const resumeRes = await req('POST', '/api/ujian/login', {
+    exam_number: stWorking.exam_number, password: stWorking.password, token: exam.token
+  });
+  assert.equal(resumeRes.status, 200);
+  assert.equal(resumeRes.data.sessionId, workingRes.data.sessionId);
+
+  // Buka kembali pintu masuk, lalu uji batas keterlambatan (maxLateMinutes = 10)
+  await req('POST', '/api/operator/sessions/toggle-entry', {
+    exam_date: exam.exam_date, session_name: exam.session_name, closed: false
+  }, op);
+  await req('POST', '/api/operator/anti-cheat-config', { minFinishMinutes: 15, maxLateMinutes: 10 }, op);
+
+  // Simulasikan ujian sudah diaktifkan dan terjadwal mulai 25 menit lalu
+  const past = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+  db.prepare('UPDATE exams SET activated_at = ?, start_time = ? WHERE id = ?').run(past, '00:00 WIT', exam.id);
+  const lateRes = await req('POST', '/api/ujian/login', {
+    exam_number: stBlockedLogin.exam_number, password: stBlockedLogin.password, token: exam.token
+  });
+  assert.equal(lateRes.status, 403);
+  assert.equal(lateRes.data.code, 'ENTRY_CLOSED');
+});
+
+test('anti-cheat: overview operator & ruang pengawas menandai selesai cepat dan masuk telat', async (t) => {
+  const { db, req, op, pw, exam, students } = await setup(t);
+  const st = students[0];
+
+  const login = await req('POST', '/api/ujian/login', {
+    exam_number: st.exam_number, password: st.password, token: exam.token
+  });
+  assert.equal(login.status, 200);
+
+  // Tandai ujian sudah dimulai 20 menit lalu, lalu siswa menyelesaikan sesi hanya dalam 4 menit
+  const twentyMinAgo = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const fourMinAgo = new Date(Date.now() - 4 * 60 * 1000).toISOString();
+  db.prepare('UPDATE exams SET activated_at = ?, start_time = ? WHERE id = ?').run(twentyMinAgo, '00:00 WIT', exam.id);
+  db.prepare("UPDATE exam_sessions SET started_at = ?, finished_at = ?, status = 'FINISHED', finish_reason = 'SUBMIT' WHERE id = ?")
+    .run(fourMinAgo, new Date().toISOString(), login.data.sessionId);
+
+  const ov = await req('GET', '/api/operator/overview', undefined, op);
+  assert.equal(ov.status, 200);
+  assert.equal(ov.data.antiCheat.minFinishMinutes, 15);
+  const monRow = ov.data.monitoring.find(r => r.session_id === login.data.sessionId);
+  assert.ok(monRow);
+  assert.ok(monRow.duration_used_seconds >= 230 && monRow.duration_used_seconds <= 260);
+  assert.equal(monRow.is_fast_finish, true);
+  assert.equal(monRow.is_late_entry, true);
+  assert.ok(monRow.late_minutes >= 15);
+
+  const room = await req('GET', `/api/pengawas/room?examId=${exam.id}`, undefined, pw);
+  assert.equal(room.status, 200);
+  const pwRow = room.data.students.find(r => r.student_id === st.id);
+  assert.ok(pwRow);
+  assert.equal(pwRow.is_fast_finish, true);
+  assert.equal(pwRow.is_late_entry, true);
+  assert.ok(pwRow.late_minutes >= 15);
+});
+
+test('anti-cheat: ujian.html menyertakan acak opsi PG dan hitung mundur waktu minimal', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'ujian.html'), 'utf8');
+  assert.match(html, /canShuffleOpts/);
+  assert.match(html, /orderedOpts/);
+  assert.match(html, /minFinishWaitRemaining/);
+});

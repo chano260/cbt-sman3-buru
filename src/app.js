@@ -9,7 +9,7 @@ const XLSX = require('xlsx');
 const QRCode = require('qrcode');
 const { parseDocxBuffer, parseQuestionsFromText, generateWordTemplateBuffer } = require('./wordParser');
 const { hashPassword, verifyPassword, safeEqual, randomToken, isDefaultStaffPassword } = require('./security');
-const { schoolToday, deactivatePastExams, retireExams, getAutoOffTime } = require('./schoolDate');
+const { schoolToday, deactivatePastExams, retireExams, getAutoOffTime, examStartInstant } = require('./schoolDate');
 const { normalizeStartTime, splitSessionLabel } = require('./examTime');
 const { secondsLeft, extendDeadline, canReopen } = require('./examTiming');
 const { createBackup, backupStatus } = require('./backup');
@@ -358,7 +358,42 @@ function pgScore(correct, total) {
   return total > 0 ? Math.round((correct * 100) / total) : 0;
 }
 
-function calculateExamScores(db, examId) {
+// Hitung lama mengerjakan, keterlambatan masuk, serta penanda selesai terlalu cepat / masuk telat
+function sessionTimingMetrics(session, exam, minFinishSeconds = 600) {
+  const startMs = Date.parse(session && session.started_at);
+  let durationUsedSeconds = 0;
+  let lateMinutes = 0;
+  if (Number.isFinite(startMs)) {
+    const endMs = (session.status === 'FINISHED' && session.finished_at) ? Date.parse(session.finished_at) : Date.now();
+    if (Number.isFinite(endMs)) durationUsedSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
+    const scheduled = exam ? examStartInstant(exam.exam_date, exam.start_time) : null;
+    const activatedMs = exam && exam.activated_at ? Date.parse(exam.activated_at) : NaN;
+    const schedMs = scheduled ? scheduled.getTime() : NaN;
+    const anchorMs = (Number.isFinite(schedMs) && Number.isFinite(activatedMs))
+      ? Math.max(schedMs, activatedMs)
+      : (Number.isFinite(schedMs) ? schedMs : activatedMs);
+    if (Number.isFinite(anchorMs) && startMs > anchorMs) {
+      lateMinutes = Math.floor((startMs - anchorMs) / 60000);
+    }
+  }
+  const durMin = Number(exam && exam.duration_minutes) || 90;
+  const fastThreshold = Math.max(300, Math.min(Number(minFinishSeconds) || 600, Math.floor((durMin * 60) / 3)));
+  const isFastFinish = Boolean(
+    session && session.status === 'FINISHED'
+    && (!session.finish_reason || session.finish_reason === 'SUBMIT')
+    && durationUsedSeconds < fastThreshold
+  );
+  return {
+    started_at: session ? session.started_at : null,
+    finished_at: session ? session.finished_at : null,
+    duration_used_seconds: durationUsedSeconds,
+    late_minutes: lateMinutes,
+    is_fast_finish: isFastFinish,
+    is_late_entry: lateMinutes >= 15
+  };
+}
+
+function calculateExamScores(db, examId, minFinishSeconds = 600) {
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(examId);
   if (!exam) return { exam: null, pgCount: 0, esaiCount: 0, scores: [] };
 
@@ -439,6 +474,7 @@ function calculateExamScores(db, examId) {
     }
     const wrong = Math.max(0, answeredPg - correct);
     const rawScore = pgScore(correct, pgCount);
+    const timing = sessionTimingMetrics(sess, exam, minFinishSeconds);
 
     return {
       student_id: student.id,
@@ -458,8 +494,7 @@ function calculateExamScores(db, examId) {
       last_activity_at: sess.last_activity_at || sess.started_at,
       violation_count: sess.violation_count,
       last_violation_reason: sess.last_violation_reason,
-      started_at: sess.started_at,
-      finished_at: sess.finished_at,
+      ...timing,
       answered_pg: answeredPg,
       correct_pg: correct,
       wrong_pg: wrong,
@@ -554,7 +589,7 @@ function computeLoginStats(db, requestedDate) {
   return { date, dates, sessions };
 }
 
-function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enforceDefaultPasswordChange = true, allowLocalWebhookForTest = false } = {}) {
+function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enforceDefaultPasswordChange = true, allowLocalWebhookForTest = false, defaultMinFinishMinutes = 0 } = {}) {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -1081,6 +1116,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       loginStats: computeLoginStats(db, String(req.query.stats_date || '')),
       today,
       autoOffTime: getAutoOffTime(db),
+      antiCheat: antiCheatConfig(),
       sheetsSync: {
         url: getSetting('sheets_webhook_url') || '',
         autoSync: getSetting('sheets_auto_sync') === '1',
@@ -1137,6 +1173,44 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   }
   function appSettingsState() {
     return { codeSet: !!getSetting('app_code_hash'), requireApp: getSetting('require_app') === '1' };
+  }
+  function getClosedEntrySessions() {
+    try {
+      const arr = JSON.parse(getSetting('closed_entry_sessions') || '[]');
+      return Array.isArray(arr) ? arr.map(String) : [];
+    } catch { return []; }
+  }
+  function antiCheatConfig() {
+    const rawMin = getSetting('min_finish_minutes');
+    const minFinishMinutes = rawMin !== null ? Math.max(0, parseInt(rawMin, 10) || 0) : Math.max(0, Number(defaultMinFinishMinutes) || 0);
+    const maxLateMinutes = Math.max(0, parseInt(getSetting('max_late_minutes') || '0', 10) || 0);
+    return { minFinishMinutes, maxLateMinutes, closedSessions: getClosedEntrySessions() };
+  }
+  function effectiveMinFinishSeconds(exam) {
+    const cfg = antiCheatConfig();
+    const durMin = Number(exam && exam.duration_minutes) || 90;
+    const minM = Math.min(cfg.minFinishMinutes, Math.max(0, Math.floor(durMin / 2)));
+    return Math.max(0, minM * 60);
+  }
+  function entryBlockReason(exam) {
+    if (!exam) return null;
+    const cfg = antiCheatConfig();
+    const sessKey = `${exam.exam_date || ''}|${exam.session_name || ''}`;
+    if (exam.exam_date && exam.session_name && cfg.closedSessions.includes(sessKey)) {
+      return `Pintu masuk ujian ${exam.session_name} sudah ditutup oleh Operator. Hubungi Pengawas atau Operator ruangan.`;
+    }
+    if (cfg.maxLateMinutes > 0 && exam.exam_date === schoolToday()) {
+      const sched = examStartInstant(exam.exam_date, exam.start_time);
+      const actMs = exam.activated_at ? Date.parse(exam.activated_at) : NaN;
+      const schedMs = sched ? sched.getTime() : NaN;
+      const anchorMs = (Number.isFinite(schedMs) && Number.isFinite(actMs))
+        ? Math.max(schedMs, actMs)
+        : (Number.isFinite(actMs) ? actMs : schedMs);
+      if (Number.isFinite(anchorMs) && Date.now() > anchorMs + cfg.maxLateMinutes * 60000) {
+        return `Batas waktu masuk ujian sudah lewat (lebih dari ${cfg.maxLateMinutes} menit dari mulai ujian). Hubungi Pengawas atau Operator ruangan.`;
+      }
+    }
+    return null;
   }
   function readCookie(req, name) {
     const raw = String(req.headers.cookie || '');
@@ -1627,6 +1701,41 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       WHERE exam_id IN (${placeholders}) AND status != 'FINISHED'
     `).run(new Date().toISOString(), ...examIds).changes;
     res.json({ ok: true, finishedSessions });
+  });
+
+  // Pengaturan anti-contek: minimal waktu mengerjakan sebelum bisa kumpul & batas keterlambatan masuk
+  app.post('/api/operator/anti-cheat-config', requireStaffAuth(['operator']), (req, res) => {
+    const body = req.body || {};
+    if (body.minFinishMinutes !== undefined) {
+      const n = Number(body.minFinishMinutes);
+      if (!Number.isInteger(n) || n < 0 || n > 120) {
+        return res.status(400).json({ error: 'Minimal waktu mengerjakan harus 0 sampai 120 menit.' });
+      }
+      setSetting('min_finish_minutes', String(n));
+    }
+    if (body.maxLateMinutes !== undefined) {
+      const n = Number(body.maxLateMinutes);
+      if (!Number.isInteger(n) || n < 0 || n > 180) {
+        return res.status(400).json({ error: 'Batas keterlambatan masuk harus 0 sampai 180 menit.' });
+      }
+      setSetting('max_late_minutes', String(n));
+    }
+    res.json({ ok: true, ...antiCheatConfig() });
+  });
+
+  // Tutup / buka pintu masuk peserta baru pada sesi tertentu (siswa yg sudah di dalam tetap bisa lanjut)
+  app.post('/api/operator/sessions/toggle-entry', requireStaffAuth(['operator']), (req, res) => {
+    const examDate = String((req.body && req.body.exam_date) || '').trim();
+    const sessionName = String((req.body && req.body.session_name) || '').trim();
+    const closed = Boolean(req.body && req.body.closed);
+    if (!examDate || !sessionName) {
+      return res.status(400).json({ error: 'Tanggal dan nama sesi wajib diisi.' });
+    }
+    const key = `${examDate}|${sessionName}`;
+    const set = new Set(getClosedEntrySessions());
+    if (closed) set.add(key); else set.delete(key);
+    setSetting('closed_entry_sessions', JSON.stringify([...set]));
+    res.json({ ok: true, key, closed, closedSessions: [...set] });
   });
 
   app.post('/api/operator/exams/:targetId/copy-questions-from/:sourceId', requireStaffAuth(['operator']), (req, res) => {
@@ -2567,10 +2676,12 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   // Sisa waktu & boleh-dibuka-lagi untuk baris Pantauan operator
   function withSessionTiming(row) {
     if (!row || !row.session_id) return row;
-    const s = db.prepare('SELECT s.*, e.duration_minutes FROM exam_sessions s JOIN exams e ON e.id = s.exam_id WHERE s.id = ?').get(row.session_id);
+    const s = db.prepare('SELECT s.*, e.duration_minutes, e.exam_date, e.start_time, e.activated_at FROM exam_sessions s JOIN exams e ON e.id = s.exam_id WHERE s.id = ?').get(row.session_id);
     if (!s) return row;
+    const timing = sessionTimingMetrics(s, s, effectiveMinFinishSeconds(s));
     return {
       ...row,
+      ...timing,
       remaining_seconds: s.status === 'FINISHED' ? 0 : secondsLeft(s, s.duration_minutes),
       has_extra_time: s.deadline_at ? 1 : 0,
       finish_reason: s.finish_reason || null,
@@ -2743,6 +2854,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     const nowIso = new Date().toISOString();
     let session = db.prepare('SELECT * FROM exam_sessions WHERE exam_id = ? AND student_id = ?').get(activeExam.id, student.id);
     if (!session) {
+      const blocked = entryBlockReason(activeExam);
+      if (blocked) return { blocked };
       const info = db.prepare(`
         INSERT INTO exam_sessions (exam_id, student_id, status, need_token_reverify, current_question_number, last_activity_at, violation_count, started_at, device_info, session_token)
         VALUES (?, ?, 'WORKING', ?, 1, ?, 0, ?, ?, ?)
@@ -2783,6 +2896,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
 
     const opened = openStudentSession(student, activeExam, token, device_info, 'Direct Entry Web');
+    if (opened.blocked) {
+      return res.status(403).json({ error: opened.blocked, code: 'ENTRY_CLOSED' });
+    }
     if (opened.finished) {
       return res.status(403).json({
         error: `Ujian atas nama ${student.full_name} sudah selesai dikumpulkan dan tidak dapat dibuka atau mengubah jawaban lagi.`,
@@ -2856,6 +2972,10 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         student.elective_subjects = merged || picked.subject;
         activeExam = ensureFresh15MinToken(db, picked);
       } else if (allowElectivePick && electives.length > 0) {
+        const openElectives = electives.filter(e => !entryBlockReason(e));
+        if (openElectives.length === 0) {
+          return res.status(403).json({ error: entryBlockReason(electives[0]), code: 'ENTRY_CLOSED' });
+        }
         return res.json({
           needsElectiveChoice: true,
           student: {
@@ -2868,7 +2988,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
             room: student.room,
             seat_number: student.seat_number
           },
-          electiveChoices: electives.map(e => ({
+          electiveChoices: openElectives.map(e => ({
             id: e.id,
             subject: e.subject,
             title: e.title,
@@ -2889,6 +3009,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
 
     const opened = openStudentSession(student, activeExam, token, device_info, 'Exambro Web');
+    if (opened.blocked) {
+      return res.status(403).json({ error: opened.blocked, code: 'ENTRY_CLOSED' });
+    }
     if (opened.finished) {
       return res.status(403).json({
         error: `Ujian atas nama ${student.full_name} sudah selesai dikumpulkan dan tidak dapat dibuka atau diubah kembali.`,
@@ -2978,10 +3101,22 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       });
     }
 
-    db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 0, last_activity_at = ? WHERE id = ?").run(
-      new Date().toISOString(),
-      session.id
-    );
+    const nowIso = new Date().toISOString();
+    // Jika siswa sempat berlama-lama di layar token sebelum mulai soal (0 jawaban tersimpan & belum ada deadline khusus),
+    // hitung mulai pengerjaan saat token pertama kali diverifikasi agar minimal waktu mengerjakan tetap berjalan penuh.
+    const ansCount = db.prepare('SELECT COUNT(*) AS c FROM answers WHERE session_id = ?').get(session.id).c;
+    if (session.need_token_reverify && ansCount === 0 && !session.deadline_at) {
+      db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 0, started_at = ?, last_activity_at = ? WHERE id = ?").run(
+        nowIso,
+        nowIso,
+        session.id
+      );
+    } else {
+      db.prepare("UPDATE exam_sessions SET status = 'WORKING', need_token_reverify = 0, last_activity_at = ? WHERE id = ?").run(
+        nowIso,
+        session.id
+      );
+    }
     res.json({ ok: true, status: 'WORKING' });
   });
 
@@ -3040,6 +3175,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
     // Sisa waktu mengikuti batas waktu siswa (termasuk tambahan waktu dari operator)
     const remainingSeconds = secondsLeft(session, exam.duration_minutes);
+    const minFinishSeconds = effectiveMinFinishSeconds(exam);
+    const startMs = Date.parse(session.started_at);
+    const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1000)) : 0;
 
     res.json({
       session: {
@@ -3052,7 +3190,9 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         exit_locked: session.exit_locked || 0,
         started_at: session.started_at,
         finished_at: session.finished_at,
-        remaining_seconds: remainingSeconds
+        remaining_seconds: remainingSeconds,
+        elapsed_seconds: elapsedSeconds,
+        min_finish_seconds: minFinishSeconds
       },
       student,
       exam,
@@ -3310,6 +3450,23 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
     if (session.need_token_reverify) {
       return res.status(428).json({ error: 'Masukkan Token Ujian terbaru dari Pengawas untuk melanjutkan.', status: 'NEED_TOKEN' });
+    }
+
+    const exam = db.prepare('SELECT duration_minutes FROM exams WHERE id = ?').get(session.exam_id);
+    const minFinishSec = effectiveMinFinishSeconds(exam);
+    const startMs = Date.parse(session.started_at);
+    const elapsedSec = Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1000)) : minFinishSec;
+    if (minFinishSec > 0 && secondsLeft(session, exam && exam.duration_minutes) > 0 && elapsedSec < minFinishSec) {
+      const waitSec = minFinishSec - elapsedSec;
+      const m = Math.floor(waitSec / 60);
+      const s = waitSec % 60;
+      const waitStr = m > 0 ? `${m} menit ${s} detik` : `${s} detik`;
+      return res.status(400).json({
+        code: 'TOO_EARLY_FINISH',
+        wait_seconds: waitSec,
+        min_finish_seconds: minFinishSec,
+        error: `Ujian belum bisa dikumpulkan. Minimal waktu mengerjakan ${Math.ceil(minFinishSec / 60)} menit — silakan periksa kembali jawaban Anda (tersisa ${waitStr}).`
+      });
     }
 
     // Semua soal esai harus sudah ditandai "sudah menjawab" (jawaban ditulis di lembar kertas)

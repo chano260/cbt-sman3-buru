@@ -39,6 +39,16 @@ function cutoffInstant(time, now = new Date()) {
   return new Date(Date.UTC(y, mo - 1, d, h, m) - schoolOffsetMinutes(now) * 60000);
 }
 
+// Waktu mulai ujian berdasarkan tanggal (YYYY-MM-DD) & jam (HH:MM) di zona waktu sekolah (WIT)
+function examStartInstant(examDate, startTime, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(examDate || '')) || !/^\d{2}:\d{2}$/.test(String(startTime || ''))) {
+    return null;
+  }
+  const [y, mo, d] = String(examDate).split('-').map(Number);
+  const [h, m] = String(startTime).split(':').map(Number);
+  return new Date(Date.UTC(y, mo - 1, d, h, m) - schoolOffsetMinutes(now) * 60000);
+}
+
 // Setelah jam batas, ujian yang aktif dimatikan (token mati, login baru ditolak). Ujian yang diaktifkan
 // setelah jam batas (mis. ujian susulan) tidak ikut. Siswa yang sedang mengerjakan tetap sampai waktunya habis.
 // Waktu aktivasi kosong (tidak diketahui) tidak disentuh; ujian aktif dari sebelum fitur ini diisi saat db dibuka.
@@ -58,4 +68,4 @@ function retireExams(db, now = new Date()) {
   return deactivatePastExams(db, schoolToday(now)) + deactivateAfterCutoff(db, now);
 }
 
-module.exports = { SCHOOL_TZ, schoolToday, deactivatePastExams, getAutoOffTime, cutoffInstant, deactivateAfterCutoff, retireExams };
+module.exports = { SCHOOL_TZ, schoolToday, deactivatePastExams, getAutoOffTime, cutoffInstant, examStartInstant, deactivateAfterCutoff, retireExams };

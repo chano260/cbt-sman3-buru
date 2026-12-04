@@ -7,7 +7,7 @@ const PORT = process.env.PORT || 8080;
 const db = initDb(DEFAULT_DB_PATH);
 // Backup otomatis tiap 10 menit ke folder backups/ di samping file database (36 salinan terakhir)
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(path.dirname(DEFAULT_DB_PATH), 'backups');
-const app = createApp(db, { backupDir: BACKUP_DIR });
+const app = createApp(db, { backupDir: BACKUP_DIR, defaultMinFinishMinutes: 15 });
 startBackupSchedule(db, BACKUP_DIR);
 
 // Peringatan keras jika akun staf masih memakai password bawaan

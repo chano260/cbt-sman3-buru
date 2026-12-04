@@ -353,6 +353,10 @@
         if (s.status === 'FINISHED') statusBadge = '<span class="badge badge-finished">Selesai</span>';
         if (s.status === 'LOCKED') statusBadge = `<span class="badge badge-locked">${cbtIcon('lock')}Terkunci</span>`;
         const recentStr = (s.recent_choices || []).slice(-6).map(c => `${c.number}:${c.chosen}`).join(' ');
+        const usedMin = typeof s.duration_used_seconds === 'number' ? Math.floor(s.duration_used_seconds / 60) : null;
+        const speedAlerts = [];
+        if (s.is_fast_finish) speedAlerts.push(`<span class="badge badge-locked">⚡ Selesai cepat (${usedMin || 0} mnt)</span>`);
+        if (s.is_late_entry) speedAlerts.push(`<span class="badge badge-warn">⏰ Telat +${s.late_minutes} mnt</span>`);
 
         return `
           <div class="student-row-card ${s.status === 'LOCKED' ? 'locked' : ''}">
@@ -362,8 +366,10 @@
                 <div class="student-name">${esc(s.full_name)}</div>
                 <div class="student-meta">
                   <span class="mono">${esc(s.exam_number)}</span> · ${esc(s.class_name)} · PG <span class="mono">${s.answered_pg}/${s.total_pg}</span>
+                  ${usedMin !== null && s.session_id ? ` · ${s.status === 'FINISHED' ? 'Selesai' : 'Jalan'} ${usedMin} mnt` : ''}
                   ${s.violation_count > 0 ? `<span class="text-red"> · ${s.violation_count}× pelanggaran</span>` : ''}
                 </div>
+                ${speedAlerts.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${speedAlerts.join('')}</div>` : ''}
                 ${recentStr ? `<div class="student-meta mono">Jawaban terakhir: ${esc(recentStr)}</div>` : ''}
               </div>
             </div>

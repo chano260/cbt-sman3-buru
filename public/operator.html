@@ -130,12 +130,21 @@
               <select id="monClassFilter" class="input input-sm" style="width:auto;" onchange="renderMonitoringTable()">
                 <option value="ALL">Semua kelas</option>
               </select>
+              <select id="monAlertFilter" class="input input-sm" style="width:auto;" onchange="renderMonitoringTable()" aria-label="Filter indikasi kecurangan">
+                <option value="ALL">Semua kondisi</option>
+                <option value="FLAGGED">⚠️ Terindikasi (Telat/Cepat/Keluar)</option>
+                <option value="LATE">⏰ Terlambat masuk</option>
+                <option value="FAST">⚡ Selesai cepat</option>
+                <option value="EXIT">🚪 Keluar aplikasi</option>
+              </select>
               <input id="monSearch" class="input input-sm search-box" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / NISN" oninput="renderMonitoringTable()" aria-label="Cari siswa">
               <button class="btn btn-sm btn-outline" onclick="loadOverview()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
               <button class="btn btn-sm btn-soft" onclick="exportActiveExamExcel()"><svg class="icon"><use href="#i-sheet"></use></svg>Ekspor nilai PG (.xlsx)</button>
               <button class="btn btn-sm btn-soft" onclick="printActiveExamScores()"><svg class="icon"><use href="#i-printer"></use></svg>Cetak nilai</button>
             </div>
           </div>
+          <!-- Ringkasan & filter cepat siswa terlambat masuk / selesai cepat / keluar aplikasi -->
+          <div id="monAnomalyBar" style="display:none;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:8px 12px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;font-size:13px;"></div>
           <!-- Tab sesi: siswa dikelompokkan per tanggal + sesi -->
           <div id="monSessionTabs" class="mon-tabs" role="tablist" aria-label="Pilih sesi"></div>
           <div class="table-wrap">
@@ -1769,13 +1778,74 @@
       `;
     }
 
+    function matchesAlertFilter(m, filter) {
+      if (!filter || filter === 'ALL') return true;
+      if (filter === 'LATE') return Boolean(m.is_late_entry);
+      if (filter === 'FAST') return Boolean(m.is_fast_finish);
+      if (filter === 'EXIT') return Number(m.violation_count || 0) > 0;
+      return Boolean(m.is_late_entry || m.is_fast_finish || Number(m.violation_count || 0) > 0);
+    }
+
+    function setAlertFilter(val) {
+      const el = document.getElementById('monAlertFilter');
+      if (el) el.value = val;
+      renderMonitoringTable();
+    }
+
+    function downloadAnomalyCsv() {
+      const flagged = (currentMonitoringList || []).filter(m => matchesAlertFilter(m, 'FLAGGED'));
+      if (!flagged.length) return cbtAlert('Belum ada siswa yang terindikasi terlambat masuk, selesai cepat, atau keluar aplikasi.');
+      const escCsv = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+      const header = ['No Peserta', 'Nama', 'Kelas', 'Ruang', 'Mapel', 'Status', 'Telat (menit)', 'Durasi (menit)', 'Keluar Aplikasi', 'Progres PG', 'Keterangan'];
+      const rows = flagged.map(m => {
+        const ket = [];
+        if (m.is_late_entry) ket.push(`Terlambat masuk +${m.late_minutes || 0} mnt`);
+        if (m.is_fast_finish) ket.push(`Selesai cepat`);
+        if (Number(m.violation_count || 0) > 0) ket.push(`Keluar aplikasi ${m.violation_count}x`);
+        const durMin = typeof m.duration_used_seconds === 'number' ? (m.duration_used_seconds / 60).toFixed(1) : '-';
+        return [m.exam_number, m.full_name, m.class_name, m.room, m.exam_subject || '-', m.status, m.late_minutes || 0, durMin, m.violation_count || 0, `${m.answered_pg}/${m.total_pg}`, ket.join('; ')].map(escCsv).join(',');
+      });
+      const blob = new Blob(['\uFEFF' + [header.map(escCsv).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rekap-terlambat-cepat-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
     function renderMonitoringTable() {
       const filterCls = document.getElementById('monClassFilter') ? document.getElementById('monClassFilter').value : 'ALL';
+      const alertFilter = document.getElementById('monAlertFilter') ? document.getElementById('monAlertFilter').value : 'ALL';
       const query = (document.getElementById('monSearch') || {}).value || '';
       const mBody = document.getElementById('monitoringBody');
       const tabs = document.getElementById('monSessionTabs');
+      const anomalyBar = document.getElementById('monAnomalyBar');
       if (!mBody) return;
       const byClass = filterCls === 'ALL' ? currentMonitoringList : currentMonitoringList.filter(m => m.class_name === filterCls);
+
+      if (anomalyBar) {
+        const lateN = byClass.filter(m => m.is_late_entry).length;
+        const fastN = byClass.filter(m => m.is_fast_finish).length;
+        const exitN = byClass.filter(m => Number(m.violation_count || 0) > 0).length;
+        const totalFlagged = byClass.filter(m => matchesAlertFilter(m, 'FLAGGED')).length;
+        if (totalFlagged > 0 || alertFilter !== 'ALL') {
+          anomalyBar.style.display = 'flex';
+          anomalyBar.innerHTML = `
+            <span style="font-weight:600;color:#9a3412;">Indikasi kecurangan:</span>
+            <button type="button" class="btn btn-xs ${alertFilter === 'LATE' ? 'btn-primary' : 'btn-outline'}" onclick="setAlertFilter('${alertFilter === 'LATE' ? 'ALL' : 'LATE'}')">⏰ ${lateN} Terlambat masuk</button>
+            <button type="button" class="btn btn-xs ${alertFilter === 'FAST' ? 'btn-primary' : 'btn-outline'}" onclick="setAlertFilter('${alertFilter === 'FAST' ? 'ALL' : 'FAST'}')">⚡ ${fastN} Selesai cepat</button>
+            <button type="button" class="btn btn-xs ${alertFilter === 'EXIT' ? 'btn-primary' : 'btn-outline'}" onclick="setAlertFilter('${alertFilter === 'EXIT' ? 'ALL' : 'EXIT'}')">🚪 ${exitN} Keluar aplikasi</button>
+            <button type="button" class="btn btn-xs ${alertFilter === 'FLAGGED' ? 'btn-red' : 'btn-soft'}" onclick="setAlertFilter('${alertFilter === 'FLAGGED' ? 'ALL' : 'FLAGGED'}')">Tampilkan semua (${totalFlagged})</button>
+            <button type="button" class="btn btn-xs btn-outline" onclick="downloadAnomalyCsv()" style="margin-left:auto;">Unduh rekap (.csv)</button>
+          `;
+        } else {
+          anomalyBar.style.display = 'none';
+        }
+      }
+
       const allExams = (currentOverview && currentOverview.exams) || [];
       const examsById = {};
       allExams.forEach(e => { examsById[e.id] = e; });
@@ -1786,7 +1856,7 @@
       const visibleTabs = targetDate ? groups.filter(g => g.date === targetDate) : groups;
       if (monSessionKey && monSessionKey !== 'ALL' && !visibleTabs.some(g => g.key === monSessionKey)) monSessionKey = null;
       const selected = monSessionKey || defaultMonitorSession(visibleTabs);
-      const searching = query.trim() !== '';
+      const searching = query.trim() !== '' || alertFilter !== 'ALL';
 
       const jam = (t) => String(t || '').replace(/(\d{1,2}):(\d{2})/, '$1.$2').replace(/\s*WIT$/i, '');
       const hari = (d) => { const x = new Date(`${d}T00:00:00`); return isNaN(x) ? (d || '') : x.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' }); };
@@ -1800,7 +1870,7 @@
       const shown = (searching ? groups : visibleTabs)
         .filter(g => searching || g.key === selected)
         .map(g => {
-          const rows = g.rows.filter(m => matchMonitorSearch(m, query));
+          const rows = g.rows.filter(m => matchMonitorSearch(m, query) && matchesAlertFilter(m, alertFilter));
           const count = (st) => rows.filter(m => m.status === st).length;
           return { ...g, rows, working: count('WORKING'), finished: count('FINISHED'), locked: count('LOCKED') };
         })

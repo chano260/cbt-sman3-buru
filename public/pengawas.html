@@ -159,6 +159,13 @@
             <option value="Ruang 02">Ruang 02</option>
             <option value="Ruang 03">Ruang 03</option>
           </select>
+          <select id="pwAlertFilter" class="input input-sm" style="width:auto;" onchange="loadRoomData()" aria-label="Filter indikasi kecurangan">
+            <option value="ALL">Semua kondisi</option>
+            <option value="FLAGGED">⚠️ Telat / Cepat / Keluar</option>
+            <option value="LATE">⏰ Terlambat masuk</option>
+            <option value="FAST">⚡ Selesai cepat</option>
+            <option value="EXIT">🚪 Keluar aplikasi</option>
+          </select>
           <button class="btn btn-sm btn-outline" onclick="loadRoomData()"><svg class="icon"><use href="#i-refresh"></use></svg>Segarkan</button>
         </div>
       </div>
@@ -363,8 +370,16 @@
         alertBox.style.display = 'none';
       }
 
+      const pwFilter = document.getElementById('pwAlertFilter') ? document.getElementById('pwAlertFilter').value : 'ALL';
+      const visibleStudents = students.filter(s => {
+        if (pwFilter === 'ALL') return true;
+        if (pwFilter === 'LATE') return Boolean(s.is_late_entry);
+        if (pwFilter === 'FAST') return Boolean(s.is_fast_finish);
+        if (pwFilter === 'EXIT') return Number(s.violation_count || 0) > 0;
+        return Boolean(s.is_late_entry || s.is_fast_finish || Number(s.violation_count || 0) > 0);
+      });
       const listEl = document.getElementById('studentsRoomList');
-      listEl.innerHTML = students.map(s => {
+      listEl.innerHTML = (visibleStudents.length ? visibleStudents : []).map(s => {
         let statusBadge = '<span class="badge badge-idle">Belum login</span>';
         if (s.status === 'WORKING') statusBadge = `<span class="badge badge-working"><span class="live-dot"></span>Soal ${s.current_question_number || 1}</span>`;
         if (s.status === 'FINISHED') statusBadge = '<span class="badge badge-finished">Selesai</span>';

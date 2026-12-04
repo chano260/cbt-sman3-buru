@@ -184,5 +184,9 @@ test('anti-cheat: ujian.html, operator.html, dan pengawas.html menyertakan pop-u
   assert.match(ujianHtml, /maybePopupLateEntry/);
   assert.match(ujianHtml, /maybePopupEntryBlocked/);
   assert.match(opHtml, /alertNewLateEntries/);
+  assert.match(opHtml, /monAlertFilter/);
+  assert.match(opHtml, /monAnomalyBar/);
+  assert.match(opHtml, /downloadAnomalyCsv/);
   assert.match(pwHtml, /cbt_pw_late_alerted/);
+  assert.match(pwHtml, /pwAlertFilter/);
 });

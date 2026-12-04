@@ -7,6 +7,7 @@ const { createApp } = require('../src/app');
 
 async function setup(t, appOpts = {}) {
   const db = initDb(':memory:');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('auto_off_time', '') ON CONFLICT(key) DO UPDATE SET value = ''").run();
   const app = createApp(db, { enforceDefaultPasswordChange: false, defaultMinFinishMinutes: 15, ...appOpts });
   const server = app.listen(0);
   t.after(() => { server.close(); db.close(); });

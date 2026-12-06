@@ -425,6 +425,8 @@
           Seluruh jawaban Pilihan Ganda Anda telah tersimpan dengan aman di Server CBT SMA Negeri 3 Buru.
         </p>
 
+        <div id="finalScoresBox" style="display:none;margin-bottom:18px;text-align:left;"></div>
+
         <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 14px;font-size:12px;color:#78350f;margin-bottom:20px;text-align:left;line-height:1.55;">
           <b>Catatan Lembar Kertas:</b> Pastikan Lembar Jawaban Kertas untuk Soal Esai telah diberi Nama Lengkap dan Kelas, lalu serahkan kepada Pengawas Ruang sebelum meninggalkan kelas.
         </div>
@@ -1455,13 +1457,50 @@
       });
       const data = await res.json();
       if (res.ok) {
-        showFinishedScreen(data.message);
+        showFinishedScreen(data.message, data.final_scores);
       } else {
         cbtAlert(data.error || 'Gagal menyelesaikan ujian. Periksa koneksi jaringan.');
       }
     }
 
-    function showFinishedScreen(customMsg) {
+    function renderFinalScoresBox(finalScores) {
+      const box = document.getElementById('finalScoresBox');
+      if (!box) return;
+      if (!Array.isArray(finalScores) || finalScores.length === 0) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      var sum = 0;
+      for (var i = 0; i < finalScores.length; i++) sum += Number(finalScores[i].score || 0);
+      var avg = (sum / finalScores.length).toFixed(1);
+      var rowsHtml = finalScores.map(function (it, idx) {
+        return '<tr>' +
+          '<td style="padding:7px 6px;border-bottom:1px solid #e2e8f0;text-align:center;color:#64748b;">' + (idx + 1) + '</td>' +
+          '<td style="padding:7px 6px;border-bottom:1px solid #e2e8f0;"><div style="font-weight:600;color:#0f172a;">' + esc(it.subject) + '</div><div style="font-size:11px;color:#64748b;">' + esc(it.exam_date) + ' · ' + esc(it.session_name) + '</div></td>' +
+          '<td style="padding:7px 6px;border-bottom:1px solid #e2e8f0;text-align:center;color:#475569;">' + it.correct_pg + '/' + it.total_pg + '</td>' +
+          '<td style="padding:7px 6px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f766e;">' + it.score + '</td>' +
+          '</tr>';
+      }).join('');
+      box.innerHTML =
+        '<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:14px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">' +
+        '<div style="font-size:13.5px;font-weight:700;color:#0f172a;">Rekap Nilai Ujian PG (Hari Pertama – Terakhir)</div>' +
+        '<span style="background:#ccfbf1;color:#0f766e;font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;">Rata-rata: ' + avg + '</span>' +
+        '</div>' +
+        '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;">' +
+        '<thead><tr style="background:#e2e8f0;color:#334155;">' +
+        '<th style="padding:6px;text-align:center;width:28px;">No</th>' +
+        '<th style="padding:6px;text-align:left;">Mata Pelajaran</th>' +
+        '<th style="padding:6px;text-align:center;">Benar</th>' +
+        '<th style="padding:6px;text-align:right;">Nilai</th>' +
+        '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+        '<div style="font-size:11px;color:#64748b;margin-top:8px;">Nilai di atas adalah nilai Pilihan Ganda (PG). Nilai akhir tetap menggabungkan nilai Esai dari guru mata pelajaran.</div>' +
+        '</div>';
+      box.style.display = 'block';
+    }
+
+    function showFinishedScreen(customMsg, finalScores) {
       // Bunyi hanya saat ujian yang sedang dikerjakan berakhir (bukan saat membuka ulang ujian yang sudah selesai)
       const wasActive = examActive;
       examActive = false;
@@ -1472,6 +1511,7 @@
         window.AndroidExambro.exitLockMode();
       }
       if (customMsg) document.getElementById('finishMsgText').textContent = customMsg;
+      renderFinalScoresBox(finalScores);
       showScreen('screenFinished');
       if (wasActive) finishSound.play(/habis/i.test(customMsg || '') ? TIMEUP_TEXT : FINISH_TEXT);
     }

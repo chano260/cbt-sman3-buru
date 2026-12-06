@@ -233,3 +233,54 @@ test('ujian ulang per siswa: menghapus sesi & jawaban siswa terpilih saja tanpa 
   assert.notEqual(relogin.data.sessionId, l1.data.sessionId);
   assert.equal(relogin.data.status, 'WORKING');
 });
+
+test('rekap nilai akhir: tersembunyi secara bawaan dan tampil per tingkat kelas (mis. XI & XII) saat diaktifkan operator', async (t) => {
+  const { db, req, op, exam, students } = await setup(t, { defaultMinFinishMinutes: 0 });
+  db.prepare("DELETE FROM questions WHERE exam_id = ? AND type != 'PG'").run(exam.id);
+  const st = students[0]; // kelas XII IPA 1
+  const q1 = db.prepare("SELECT id, answer_key FROM questions WHERE exam_id = ? AND type = 'PG' ORDER BY number ASC LIMIT 1").get(exam.id);
+
+  // Buat satu ujian lama yang sudah selesai milik siswa yang sama agar muncul 2 mapel berurutan
+  const oldExamId = Number(db.prepare(`
+    INSERT INTO exams (title, subject, class_target, exam_date, start_time, session_name, duration_minutes, token, is_active, is_scheduled)
+    VALUES ('PAS', 'Matematika', 'XII IPA 1', '2026-11-30', '07:30 WIT', 'Sesi 1', 90, 'OLD01', 0, 1)
+  `).run().lastInsertRowid);
+  const oldQId = Number(db.prepare(`
+    INSERT INTO questions (exam_id, number, type, question_text, option_a, option_b, option_c, option_d, option_e, answer_key)
+    VALUES (?, 1, 'PG', '1+1=?', '1', '2', '3', '4', '5', 'B')
+  `).run(oldExamId).lastInsertRowid);
+  const oldSessId = Number(db.prepare(`
+    INSERT INTO exam_sessions (exam_id, student_id, status, started_at, finished_at, finish_reason)
+    VALUES (?, ?, 'FINISHED', '2026-11-30T00:00:00.000Z', '2026-11-30T01:00:00.000Z', 'SUBMIT')
+  `).run(oldExamId, st.id).lastInsertRowid);
+  db.prepare("INSERT INTO answers (session_id, question_id, chosen_option, updated_at) VALUES (?, ?, 'B', '2026-11-30T00:30:00.000Z')").run(oldSessId, oldQId);
+
+  // Login & jawab 1 soal benar pada ujian aktif saat ini
+  const login = await req('POST', '/api/ujian/login', { exam_number: st.exam_number, password: st.password, token: exam.token });
+  assert.equal(login.status, 200);
+  await req('POST', '/api/ujian/answer', { sessionId: login.data.sessionId, questionId: q1.id, chosenOption: q1.answer_key }, { 'X-Session-Token': login.data.sessionToken });
+
+  // Bawaan (belum diaktifkan): finish TIDAK membocorkan final_scores
+  const finHidden = await req('POST', '/api/ujian/finish', { sessionId: login.data.sessionId }, { 'X-Session-Token': login.data.sessionToken });
+  assert.equal(finHidden.status, 200);
+  assert.equal(finHidden.data.final_scores, undefined);
+
+  // Operator aktifkan hanya untuk kelas X -> siswa XII tetap tidak mendapat final_scores
+  const cfgX = await req('POST', '/api/operator/final-scores-config', { grades: ['X'] }, op);
+  assert.equal(cfgX.status, 200);
+  const finOnlyX = await req('POST', '/api/ujian/finish', { sessionId: login.data.sessionId }, { 'X-Session-Token': login.data.sessionToken });
+  assert.equal(finOnlyX.data.final_scores, undefined);
+
+  // Operator aktifkan untuk XI & XII -> siswa XII mendapat seluruh rekap nilai dari pertama sampai terakhir
+  const cfgXiXii = await req('POST', '/api/operator/final-scores-config', { grades: ['XI', 'XII'] }, op);
+  assert.equal(cfgXiXii.status, 200);
+  assert.deepEqual(cfgXiXii.data.grades, ['XI', 'XII']);
+  const finShown = await req('POST', '/api/ujian/finish', { sessionId: login.data.sessionId }, { 'X-Session-Token': login.data.sessionToken });
+  assert.equal(finShown.status, 200);
+  assert.ok(Array.isArray(finShown.data.final_scores));
+  assert.equal(finShown.data.final_scores.length, 2);
+  assert.equal(finShown.data.final_scores[0].subject, 'Matematika');
+  assert.equal(finShown.data.final_scores[0].score, 100);
+  assert.equal(finShown.data.final_scores[1].subject, exam.subject);
+  assert.ok(finShown.data.final_scores[1].score > 0);
+});

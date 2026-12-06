@@ -323,6 +323,29 @@
           </div>
         </div>
 
+        <!-- TAMPILKAN REKAP NILAI AKHIR KE SISWA (HARI TERAKHIR UJIAN) -->
+        <div class="card" id="finalScoresCard">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Tampilkan rekap nilai akhir ke siswa (hari terakhir ujian)</div>
+              <p class="card-sub">Centang tingkat kelas yang sedang mengikuti ujian terakhir. Setelah siswa menekan <b>Selesai Ujian</b>, seluruh nilai PG mereka dari hari pertama sampai terakhir akan tampil otomatis di layar HP siswa.</p>
+            </div>
+          </div>
+          <div class="row" style="gap:16px;flex-wrap:wrap;align-items:center;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="chkFinalScoreX" value="X" onchange="saveFinalScoresConfig()"> Kelas X
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="chkFinalScoreXI" value="XI" onchange="saveFinalScoresConfig()"> Kelas XI
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="chkFinalScoreXII" value="XII" onchange="saveFinalScoresConfig()"> Kelas XII
+            </label>
+            <span id="finalScoresSavedMsg" class="saved-msg" style="margin:0;">Pengaturan nilai akhir disimpan</span>
+          </div>
+          <div class="hint" style="margin-top:8px;">Contoh: jika besok Kelas XI dan XII hanya 1 sesi, centang <b>Kelas XI</b> dan <b>Kelas XII</b> sejak pagi; sedangkan <b>Kelas X</b> dicentang menjelang sesi terakhirnya.</div>
+        </div>
+
         <!-- SINKRONISASI GOOGLE SPREADSHEET (GABUNG NILAI CBT + GOOGLE FORMULIR) -->
         <div class="card" id="sheetsSyncCard">
           <div class="card-header">
@@ -1417,6 +1440,13 @@
           if ([...sLate.options].some(o => o.value === val)) sLate.value = val;
         }
       }
+      if (Array.isArray(data.finalScoreGrades)) {
+        const gSet = new Set(data.finalScoreGrades);
+        ['X', 'XI', 'XII'].forEach(g => {
+          const cb = document.getElementById('chkFinalScore' + g);
+          if (cb && document.activeElement !== cb) cb.checked = gSet.has(g);
+        });
+      }
       const autoOff = document.getElementById('autoOffTime');
       if (autoOff && document.activeElement !== autoOff && typeof data.autoOffTime === 'string') autoOff.value = data.autoOffTime;
       if (data.sheetsSync) {
@@ -1705,6 +1735,22 @@
       const msg = document.getElementById('antiCheatSavedMsg');
       if (msg) { msg.style.display = 'block'; setTimeout(() => { msg.style.display = 'none'; }, 2400); }
       loadOverview();
+    }
+
+    async function saveFinalScoresConfig() {
+      const grades = ['X', 'XI', 'XII'].filter(g => {
+        const cb = document.getElementById('chkFinalScore' + g);
+        return cb && cb.checked;
+      });
+      const res = await fetch('/api/operator/final-scores-config', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ grades })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyimpan pengaturan nilai akhir.');
+      const msg = document.getElementById('finalScoresSavedMsg');
+      if (msg) { msg.style.display = 'inline-block'; setTimeout(() => { msg.style.display = 'none'; }, 2400); }
     }
 
     async function toggleSessionEntry(date, session, currentlyClosed) {

@@ -1118,6 +1118,7 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       today,
       autoOffTime: getAutoOffTime(db),
       antiCheat: antiCheatConfig(),
+      finalScoreGrades: getFinalScoreGrades(),
       sheetsSync: {
         url: getSetting('sheets_webhook_url') || '',
         autoSync: getSetting('sheets_auto_sync') === '1',
@@ -1180,6 +1181,58 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       const arr = JSON.parse(getSetting('closed_entry_sessions') || '[]');
       return Array.isArray(arr) ? arr.map(String) : [];
     } catch { return []; }
+  }
+  function getFinalScoreGrades() {
+    try {
+      const arr = JSON.parse(getSetting('show_final_scores_grades') || '[]');
+      if (!Array.isArray(arr)) return [];
+      return [...new Set(arr.map(x => String(x || '').trim().toUpperCase()).filter(x => x === 'X' || x === 'XI' || x === 'XII'))];
+    } catch { return []; }
+  }
+  function studentGradeOf(className) {
+    const m = String(className || '').trim().match(/^(XII|XI|X)\b/i);
+    return m ? m[1].toUpperCase() : '';
+  }
+  function getStudentAllFinalScores(studentId) {
+    const sessions = db.prepare(`
+      SELECT es.id as session_id, es.exam_id, es.started_at, es.finished_at,
+             e.exam_date, e.session_name, e.subject, e.title
+      FROM exam_sessions es
+      JOIN exams e ON e.id = es.exam_id
+      WHERE es.student_id = ? AND es.status = 'FINISHED'
+        AND LOWER(TRIM(COALESCE(e.subject, ''))) != 'ujicoba'
+      ORDER BY e.exam_date ASC, e.session_name ASC, es.started_at ASC
+    `).all(studentId);
+    const items = [];
+    for (const s of sessions) {
+      const pgQuestions = db.prepare("SELECT id, answer_key FROM questions WHERE exam_id = ? AND type = 'PG'").all(s.exam_id);
+      const totalPg = pgQuestions.length;
+      if (totalPg === 0) continue;
+      const keyMap = new Map(pgQuestions.map(q => [q.id, String(q.answer_key || '').trim().toUpperCase()]));
+      const ans = db.prepare('SELECT question_id, chosen_option FROM answers WHERE session_id = ?').all(s.session_id);
+      let correct = 0;
+      for (const a of ans) {
+        if (keyMap.has(a.question_id) && String(a.chosen_option || '').trim().toUpperCase() === keyMap.get(a.question_id)) {
+          correct++;
+        }
+      }
+      items.push({
+        exam_date: s.exam_date || '-',
+        session_name: s.session_name || '-',
+        subject: s.subject || s.title || '-',
+        correct_pg: correct,
+        total_pg: totalPg,
+        score: pgScore(correct, totalPg)
+      });
+    }
+    return items;
+  }
+  function finalScoresPayloadForStudent(studentId) {
+    const grades = getFinalScoreGrades();
+    if (!grades.length) return null;
+    const st = db.prepare('SELECT class_name FROM students WHERE id = ?').get(studentId);
+    if (!st || !grades.includes(studentGradeOf(st.class_name))) return null;
+    return getStudentAllFinalScores(studentId);
   }
   function antiCheatConfig() {
     const rawMin = getSetting('min_finish_minutes');
@@ -1709,6 +1762,14 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
   });
 
   // Pengaturan anti-contek: minimal waktu mengerjakan sebelum bisa kumpul & batas keterlambatan masuk
+  app.post('/api/operator/final-scores-config', requireStaffAuth(['operator']), (req, res) => {
+    const raw = req.body && Array.isArray(req.body.grades) ? req.body.grades : [];
+    const allowed = new Set(['X', 'XI', 'XII']);
+    const grades = [...new Set(raw.map(x => String(x || '').trim().toUpperCase()).filter(x => allowed.has(x)))];
+    setSetting('show_final_scores_grades', JSON.stringify(grades));
+    res.json({ ok: true, grades });
+  });
+
   app.post('/api/operator/anti-cheat-config', requireStaffAuth(['operator']), (req, res) => {
     const body = req.body || {};
     if (body.minFinishMinutes !== undefined) {
@@ -3485,7 +3546,12 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
 
   app.post('/api/ujian/finish', requireStudentSession, (req, res) => {
     const session = req.examSession;
-    if (session.status === 'FINISHED') return res.json({ status: 'FINISHED', finished_at: session.finished_at });
+    if (session.status === 'FINISHED') {
+      const alreadyPayload = { status: 'FINISHED', finished_at: session.finished_at };
+      const fsList = finalScoresPayloadForStudent(session.student_id);
+      if (fsList) alreadyPayload.final_scores = fsList;
+      return res.json(alreadyPayload);
+    }
     if (session.status === 'LOCKED') {
       return res.status(423).json({ error: 'Sesi sedang terkunci. Minta pengawas membuka kunci terlebih dahulu.' });
     }
@@ -3537,11 +3603,14 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     db.prepare("UPDATE exam_sessions SET status = 'FINISHED', finished_at = ?, finish_reason = 'SUBMIT' WHERE id = ?").run(finishedAt, session.id);
     scheduleAutoSheetsSync(session.exam_id);
 
-    res.json({
+    const finishPayload = {
       status: 'FINISHED',
       finished_at: finishedAt,
       message: 'Alhamdulillah, seluruh jawaban Pilihan Ganda & Foto Lembar Jawaban Esai Anda telah berhasil disimpan di Server CBT SMA Negeri 3 Buru. Pastikan lembar kertas fisik juga telah diserahkan kepada Pengawas Ruangan.'
-    });
+    };
+    const fsList = finalScoresPayloadForStudent(session.student_id);
+    if (fsList) finishPayload.final_scores = fsList;
+    res.json(finishPayload);
   });
 
   // Error upload (file terlalu besar, dsb.) dikembalikan sebagai JSON yang jelas, bukan halaman error 500

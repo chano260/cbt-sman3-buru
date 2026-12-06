@@ -190,6 +190,46 @@ test('anti-cheat: ujian.html, operator.html, dan pengawas.html menyertakan pop-u
   assert.match(opHtml, /downloadAnomalyCsv/);
   assert.match(opHtml, /REKAP_INDIKASI/);
   assert.match(opHtml, /printAnomalyReport/);
+  assert.match(opHtml, /retakeSession/);
   assert.match(pwHtml, /cbt_pw_late_alerted/);
   assert.match(pwHtml, /pwAlertFilter/);
+});
+
+test('ujian ulang per siswa: menghapus sesi & jawaban siswa terpilih saja tanpa mengganggu siswa lain', async (t) => {
+  const { db, req, op, pw, exam, students } = await setup(t);
+  db.prepare("DELETE FROM questions WHERE exam_id = ? AND type != 'PG'").run(exam.id);
+  const q1 = db.prepare("SELECT id FROM questions WHERE exam_id = ? AND type = 'PG' LIMIT 1").get(exam.id);
+  const [stRetake, stKeep] = students;
+
+  // Kedua siswa login, menjawab, lalu selesai
+  const l1 = await req('POST', '/api/ujian/login', { exam_number: stRetake.exam_number, password: stRetake.password, token: exam.token });
+  const l2 = await req('POST', '/api/ujian/login', { exam_number: stKeep.exam_number, password: stKeep.password, token: exam.token });
+  assert.equal(l1.status, 200);
+  assert.equal(l2.status, 200);
+
+  await req('POST', '/api/ujian/answer', { sessionId: l1.data.sessionId, questionId: q1.id, chosenOption: 'A' }, { 'X-Session-Token': l1.data.sessionToken });
+  await req('POST', '/api/ujian/answer', { sessionId: l2.data.sessionId, questionId: q1.id, chosenOption: 'B' }, { 'X-Session-Token': l2.data.sessionToken });
+  const past = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  db.prepare("UPDATE exam_sessions SET started_at = ?, finished_at = ?, status = 'FINISHED', finish_reason = 'SUBMIT' WHERE id IN (?, ?)").run(past, new Date().toISOString(), l1.data.sessionId, l2.data.sessionId);
+
+  // Pengawas tidak boleh memanggil retake (khusus operator)
+  const forbidden = await req('POST', `/api/operator/sessions/${l1.data.sessionId}/retake`, {}, pw);
+  assert.equal(forbidden.status, 403);
+
+  // Operator klik Ujian Ulang untuk stRetake saja
+  const ret = await req('POST', `/api/operator/sessions/${l1.data.sessionId}/retake`, {}, op);
+  assert.equal(ret.status, 200);
+  assert.equal(ret.data.ok, true);
+
+  // Sesi stKeep tetap FINISHED dengan jawabannya utuh
+  const keepSess = db.prepare('SELECT status FROM exam_sessions WHERE id = ?').get(l2.data.sessionId);
+  assert.equal(keepSess.status, 'FINISHED');
+  const keepAns = db.prepare('SELECT chosen_option FROM answers WHERE session_id = ?').get(l2.data.sessionId);
+  assert.equal(keepAns.chosen_option, 'B');
+
+  // stRetake bisa login ulang dari awal dengan sesi baru
+  const relogin = await req('POST', '/api/ujian/login', { exam_number: stRetake.exam_number, password: stRetake.password, token: exam.token });
+  assert.equal(relogin.status, 200);
+  assert.notEqual(relogin.data.sessionId, l1.data.sessionId);
+  assert.equal(relogin.data.status, 'WORKING');
 });

@@ -2729,6 +2729,33 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json({ ok: true, reopened, deadline_at: deadline, remaining_seconds: secondsLeft(fresh, exam.duration_minutes) });
   });
 
+  // Ujian ulang / susulan per siswa: hapus hanya sesi & jawaban siswa ini agar bisa mengerjakan ulang dari awal
+  // tanpa memengaruhi nilai siswa lain di paket ujian yang sama.
+  app.post('/api/operator/sessions/:sessionId/retake', requireStaffAuth(['operator']), (req, res) => {
+    const loaded = loadSessionForStaff(req, res);
+    if (!loaded) return;
+    const session = loaded.session;
+    const student = db.prepare('SELECT full_name, exam_number FROM students WHERE id = ?').get(session.student_id);
+    const exam = db.prepare('SELECT id, subject, is_active FROM exams WHERE id = ?').get(session.exam_id);
+    db.transaction(() => {
+      db.prepare('DELETE FROM answers WHERE session_id = ?').run(session.id);
+      db.prepare('DELETE FROM exam_exit_logs WHERE session_id = ?').run(session.id);
+      db.prepare('DELETE FROM exam_chat_messages WHERE session_id = ?').run(session.id);
+      db.prepare('DELETE FROM exam_sessions WHERE id = ?').run(session.id);
+    })();
+    const sName = student ? student.full_name : 'Siswa';
+    const subj = exam ? exam.subject : 'ujian';
+    res.json({
+      ok: true,
+      student_name: sName,
+      exam_subject: subj,
+      exam_is_active: Boolean(exam && exam.is_active),
+      message: exam && exam.is_active
+        ? `Sesi ${sName} (${subj}) sudah direset untuk ujian ulang. Siswa bisa langsung login kembali.`
+        : `Sesi ${sName} (${subj}) sudah direset untuk ujian ulang. Aktifkan paket ujian ${subj} di menu Jadwal Ujian agar siswa dapat login.`
+    });
+  });
+
   app.post('/api/pengawas/unlock/:sessionId', requireStaffAuth(['pengawas', 'operator']), (req, res) => {
     const sessionId = Number(req.params.sessionId);
     if (!loadSessionForStaff(req, res)) return;

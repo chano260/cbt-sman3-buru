@@ -1773,6 +1773,7 @@
               ${m.session_id && m.status !== 'FINISHED' ? `<button class="btn btn-xs btn-outline" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', ${leftMin === null ? 'null' : leftMin}, false)">${cbtIcon('clock')}Tambah waktu</button>` : ''}
               ${m.session_id && m.can_reopen ? `<button class="btn btn-xs btn-primary" onclick="openExtraTime(${m.session_id}, '${escJs(safeName)}', 0, true)" title="Ujian tertutup karena waktu habis / ditutup operator; jawaban lama tetap ada">${cbtIcon('clock')}Buka lagi + waktu</button>` : ''}
               ${m.session_id ? `<button class="btn btn-xs btn-ghost" onclick="resetSession(${m.session_id})">Reset login</button>` : '<span class="text-muted">-</span>'}
+              ${m.session_id ? `<button class="btn btn-xs btn-red" onclick="retakeSession(${m.session_id}, '${escJs(safeName)}', '${escJs(m.exam_subject || '')}')" title="Hapus sesi & jawaban lama siswa ini saja agar bisa ujian ulang dari awal">Ujian ulang</button>` : ''}
             </div>
           </td>
         </tr>
@@ -2264,6 +2265,20 @@
       });
       if (!ok) return;
       await fetch(`/api/pengawas/reset-login/${sessionId}`, { method: 'POST', headers: authHeaders() });
+      loadOverview();
+    }
+
+    async function retakeSession(sessionId, studentName, subject) {
+      const ok = await cbtConfirm({
+        title: `Ujian ulang untuk ${studentName || 'siswa ini'}?`,
+        message: `Sesi & jawaban lama milik ${studentName || 'siswa ini'}${subject ? ` pada mapel ${subject}` : ''} akan dihapus agar siswa bisa mengerjakan ulang dari awal.\n\nNilai dan jawaban siswa lain tidak berubah.`,
+        confirmText: 'Ya, izinkan ujian ulang'
+      });
+      if (!ok) return;
+      const res = await fetch(`/api/operator/sessions/${sessionId}/retake`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal menyiapkan ujian ulang.', 'error');
+      cbtAlert(data.message || 'Sesi siswa sudah direset untuk ujian ulang.', 'success');
       loadOverview();
     }
 

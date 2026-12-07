@@ -159,9 +159,30 @@ function deactivateOverlappingExams(db, examId, classTarget, isElective) {
   }
 }
 
-// Siswa ikut ujian ini bila kelasnya termasuk target; untuk mapel pilihan, mapel itu juga harus pilihannya
+function parseAllowedStudentIds(exam) {
+  if (!exam || !exam.allowed_student_ids) return null;
+  try {
+    const arr = JSON.parse(exam.allowed_student_ids);
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    const ids = arr.map(Number).filter(n => Number.isInteger(n) && n > 0);
+    return ids.length ? new Set(ids) : null;
+  } catch { return null; }
+}
+
+function isStudentAllowedForExam(student, exam) {
+  const allowed = parseAllowedStudentIds(exam);
+  if (!allowed) return true;
+  return Boolean(student && allowed.has(Number(student.id)));
+}
+
+// Siswa ikut ujian ini bila kelasnya termasuk target (atau ditandai khusus untuk susulan); untuk mapel pilihan, mapel itu juga harus pilihannya
 function studentTakesExam(student, exam) {
-  if (!classInTarget(student.class_name, exam.class_target)) return false;
+  const allowed = parseAllowedStudentIds(exam);
+  if (allowed) {
+    if (!student || !allowed.has(Number(student.id))) return false;
+  } else if (!classInTarget(student.class_name, exam.class_target)) {
+    return false;
+  }
   return !exam.is_elective || subjectMatches(student.elective_subjects, exam.subject);
 }
 
@@ -173,8 +194,12 @@ function pickExamForStudent(activeExams, student) {
 
 // Pesan bila kelas siswa sedang ujian mapel pilihan, tetapi mapel pilihan siswa itu tidak ada di antaranya
 function electiveMissingMessage(db, student) {
-  const electives = db.prepare('SELECT subject, class_target FROM exams WHERE is_active = 1 AND is_elective = 1').all()
-    .filter(e => classInTarget(student.class_name, e.class_target));
+  const electives = db.prepare('SELECT subject, class_target, allowed_student_ids FROM exams WHERE is_active = 1 AND is_elective = 1').all()
+    .filter(e => {
+      const allowed = parseAllowedStudentIds(e);
+      if (allowed) return student && allowed.has(Number(student.id));
+      return classInTarget(student.class_name, e.class_target);
+    });
   if (electives.length === 0) return null;
   const mine = String(student.elective_subjects || '').trim();
   return `Mapel pilihan Anda ${mine ? `(${mine}) ` : ''}belum terdaftar untuk ujian yang sedang berlangsung di kelas ${student.class_name} (${electives.map(e => e.subject).join(', ')}). Hubungi operator atau pengawas.`;
@@ -1838,13 +1863,16 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       : `Susulan - ${source.title || source.subject}`;
     const token = generateRandomToken();
     const nowIso = new Date().toISOString();
+    const rawAllowed = Array.isArray(body.allowed_student_ids) ? body.allowed_student_ids : [];
+    const allowedIds = [...new Set(rawAllowed.map(Number).filter(n => Number.isInteger(n) && n > 0))];
+    const allowedJson = allowedIds.length ? JSON.stringify(allowedIds) : null;
 
     let newExamId = 0;
     let copiedCount = 0;
     db.transaction(() => {
       const info = db.prepare(`
-        INSERT INTO exams (title, subject, class_target, exam_date, start_time, session_name, duration_minutes, token, token_updated_at, shuffle_questions, is_active, activated_at, teacher_id, is_scheduled, is_elective)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+        INSERT INTO exams (title, subject, class_target, exam_date, start_time, session_name, duration_minutes, token, token_updated_at, shuffle_questions, is_active, activated_at, teacher_id, is_scheduled, is_elective, allowed_student_ids)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)
       `).run(
         title,
         subject,
@@ -1857,7 +1885,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
         source.shuffle_questions ? 1 : 0,
         activateNow ? 1 : 0,
         activateNow ? nowIso : null,
-        source.teacher_id || null
+        source.teacher_id || null,
+        allowedJson
       );
       newExamId = Number(info.lastInsertRowid);
       copiedCount = copyQuestions(db, source.id, newExamId);
@@ -1875,7 +1904,25 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       token,
       is_active: activateNow ? 1 : 0,
       copiedCount,
-      message: `Jadwal ${subject} (${sessionName} · ${examDate}) berhasil dibuat dengan ${copiedCount} soal. Token: ${token}.`
+      allowed_student_ids: allowedIds,
+      message: `Jadwal ${subject} (${sessionName} · ${examDate}) berhasil dibuat dengan ${copiedCount} soal${allowedIds.length ? ` khusus untuk ${allowedIds.length} siswa` : ''}. Token: ${token}.`
+    });
+  });
+
+  app.post('/api/operator/exams/:id/allowed-students', requireStaffAuth(['operator']), (req, res) => {
+    const examId = Number(req.params.id);
+    const exam = db.prepare('SELECT id, subject FROM exams WHERE id = ?').get(examId);
+    if (!exam) return res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
+    const raw = req.body && Array.isArray(req.body.student_ids) ? req.body.student_ids : [];
+    const ids = [...new Set(raw.map(Number).filter(n => Number.isInteger(n) && n > 0))];
+    db.prepare('UPDATE exams SET allowed_student_ids = ? WHERE id = ?').run(ids.length ? JSON.stringify(ids) : null, examId);
+    res.json({
+      ok: true,
+      id: examId,
+      allowed_student_ids: ids,
+      message: ids.length
+        ? `Peserta khusus ${exam.subject} disimpan (${ids.length} siswa). Siswa lain tidak dapat masuk ke jadwal ini.`
+        : `Pembatasan peserta ${exam.subject} dilepas (semua siswa kelas target dapat masuk).`
     });
   });
 
@@ -3118,9 +3165,23 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     }
 
     let activeExam = getActiveExamForStudent(db, student);
+    // Jika siswa sudah menyelesaikan satu mapel pilihan/susulan, tapi masih ada mapel pilihan/susulan lain yang belum dikerjakan,
+    // izinkan memilih mapel berikutnya saat login dengan allowElectivePick / chosenExamId.
+    if (activeExam && activeExam.is_elective && (allowElectivePick || chosenExamId)) {
+      const doneSess = db.prepare("SELECT status FROM exam_sessions WHERE exam_id = ? AND student_id = ?").get(activeExam.id, student.id);
+      if (doneSess && doneSess.status === 'FINISHED') activeExam = null;
+    }
     if (!activeExam) {
+      const finishedIds = new Set(
+        db.prepare("SELECT exam_id FROM exam_sessions WHERE student_id = ? AND status = 'FINISHED'").all(student.id).map(r => r.exam_id)
+      );
       const electives = db.prepare('SELECT * FROM exams WHERE is_active = 1 AND is_elective = 1 ORDER BY subject ASC').all()
-        .filter(e => classInTarget(student.class_name, e.class_target));
+        .filter(e => {
+          const allowed = parseAllowedStudentIds(e);
+          if (allowed) return allowed.has(Number(student.id));
+          return classInTarget(student.class_name, e.class_target);
+        })
+        .filter(e => !finishedIds.has(e.id));
       if (chosenExamId && electives.length > 0) {
         const picked = electives.find(e => e.id === Number(chosenExamId));
         if (!picked) {

@@ -289,6 +289,8 @@ test('sesi susulan: menyalin soal dari ujian lama ke Sesi Susulan hari ini dan b
   const { db, req, op, exam, students } = await setup(t);
   const opHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'operator.html'), 'utf8');
   assert.match(opHtml, /createSusulanFromExam/);
+  assert.match(opHtml, /modalSusulan/);
+  assert.match(opHtml, /submitSusulanModal/);
 
   // Nonaktifkan ujian bawaan dan buat dua ujian lama dari tanggal lewat (2026-11-30)
   db.prepare("UPDATE exams SET is_active = 0, exam_date = '2026-11-30' WHERE id = ?").run(exam.id);
@@ -301,23 +303,41 @@ test('sesi susulan: menyalin soal dari ujian lama ke Sesi Susulan hari ini dan b
     VALUES (?, 1, 'PG', 'Proklamasi tahun?', '1945', '1946', '1947', '1948', '1949', 'A')
   `).run(old2Id);
 
-  const s1 = await req('POST', `/api/operator/exams/${exam.id}/create-susulan`, {}, op);
+  const [stMarked, stOther] = students;
+  const s1 = await req('POST', `/api/operator/exams/${exam.id}/create-susulan`, { allowed_student_ids: [stMarked.id] }, op);
   assert.equal(s1.status, 200);
   assert.equal(s1.data.ok, true);
   assert.equal(s1.data.session_name, 'Sesi Susulan');
   assert.equal(s1.data.is_active, 1);
   assert.ok(s1.data.copiedCount > 0);
+  assert.deepEqual(s1.data.allowed_student_ids, [stMarked.id]);
 
-  const s2 = await req('POST', `/api/operator/exams/${old2Id}/create-susulan`, {}, op);
+  const s2 = await req('POST', `/api/operator/exams/${old2Id}/create-susulan`, { allowed_student_ids: [stMarked.id] }, op);
   assert.equal(s2.status, 200);
   assert.equal(s2.data.copiedCount, 1);
 
-  // Keduanya tetap aktif bersamaan (is_elective = 1) sehingga siswa bisa memilih mapel susulannya di biodata
-  const st = students[0];
-  const login = await req('POST', '/api/ujian/login', {
-    exam_number: st.exam_number, password: st.password, allowElectivePick: true
+  // Siswa yang ditandai melihat 2 pilihan mapel susulannya; siswa lain di kelas yang sama tidak bisa masuk (404)
+  const loginMarked = await req('POST', '/api/ujian/login', {
+    exam_number: stMarked.exam_number, password: stMarked.password, allowElectivePick: true
   });
-  assert.equal(login.status, 200);
-  assert.equal(login.data.needsElectiveChoice, true);
-  assert.equal(login.data.electiveChoices.length, 2);
+  assert.equal(loginMarked.status, 200);
+  assert.equal(loginMarked.data.needsElectiveChoice, true);
+  assert.equal(loginMarked.data.electiveChoices.length, 2);
+
+  const loginOther = await req('POST', '/api/ujian/login', {
+    exam_number: stOther.exam_number, password: stOther.password, allowElectivePick: true
+  });
+  assert.equal(loginOther.status, 404);
+
+  // Setelah operator menambahkan stOther ke peserta susulan s2, stOther kini bisa masuk ke s2 saja
+  const updAllowed = await req('POST', `/api/operator/exams/${s2.data.id}/allowed-students`, {
+    student_ids: [stMarked.id, stOther.id]
+  }, op);
+  assert.equal(updAllowed.status, 200);
+  const loginOtherAfter = await req('POST', '/api/ujian/login', {
+    exam_number: stOther.exam_number, password: stOther.password, allowElectivePick: true
+  });
+  assert.equal(loginOtherAfter.status, 200);
+  assert.equal(loginOtherAfter.data.electiveChoices.length, 1);
+  assert.equal(loginOtherAfter.data.electiveChoices[0].id, s2.data.id);
 });

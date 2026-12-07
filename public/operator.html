@@ -980,6 +980,34 @@
     </div>
   </div>
 
+  <!-- MODAL BUAT / TANDAI PESERTA SESI SUSULAN -->
+  <div id="modalSusulan" class="modal-overlay" style="z-index:155;">
+    <div class="card modal-card" style="max-width:640px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title" id="susulanModalTitle">Buat Sesi Susulan &amp; Tandai Peserta</div>
+          <p class="card-sub" id="susulanModalSub" style="margin-top:4px;">Centang siswa yang boleh mengikuti susulan ini. Siswa lain tidak akan bisa masuk walaupun tahu tokennya.</p>
+        </div>
+        <button class="btn btn-sm btn-ghost" onclick="closeSusulanModal()" aria-label="Tutup"><svg class="icon"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <input id="susulanSearch" class="input input-sm" style="flex:1;min-width:180px;" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / kelas..." oninput="renderSusulanStudentList()">
+        <select id="susulanClassFilter" class="input input-sm" style="width:auto;" onchange="renderSusulanStudentList()">
+          <option value="ALL">Semua kelas</option>
+        </select>
+        <button type="button" class="btn btn-xs btn-outline" onclick="susulanSelectVisible(true)">Pilih tampil</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="susulanSelectVisible(false)">Kosongkan</button>
+      </div>
+      <div id="susulanPickedCount" style="font-size:12.5px;font-weight:600;color:var(--primary);margin-bottom:8px;">0 siswa ditandai</div>
+      <div id="susulanStudentList" class="print-pick-list" style="max-height:280px;"></div>
+      <div class="hint" style="margin-top:8px;">Jika tidak ada siswa yang dicentang, semua siswa pada kelas target dapat masuk ke jadwal susulan ini.</div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" type="button" onclick="closeSusulanModal()">Batal</button>
+        <button class="btn btn-primary" type="button" id="btnSubmitSusulan" onclick="submitSusulanModal()">Buat &amp; aktifkan susulan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL TAMBAH WAKTU SISWA -->
   <div id="modalExtraTime" class="modal-overlay" style="z-index:150;">
     <div class="card modal-card" style="max-width:420px;">
@@ -1516,13 +1544,14 @@
                 <div class="sched-item-name">${esc(e.subject)}</div>
                 ${e.is_active ? '<span class="badge badge-working"><span class="live-dot"></span>Aktif</span>' : isPast ? '<span class="badge badge-idle">Selesai</span>' : '<span class="badge badge-idle">Terjadwal</span>'}
               </div>
-              <div class="cell-sub">${esc(e.class_target || 'Semua Kelas')}${e.is_elective ? ' · Mapel pilihan' : ''}</div>
+              <div class="cell-sub">${esc(e.class_target || 'Semua Kelas')}${e.is_elective ? ' · Mapel pilihan' : ''}${(() => { try { const a = JSON.parse(e.allowed_student_ids || '[]'); return Array.isArray(a) && a.length ? ` · <b style="color:var(--primary);">Khusus ${a.length} siswa</b>` : ''; } catch { return ''; } })()}</div>
               <div class="cell-sub">${esc(e.teacher_name || 'Guru mapel')} · ${totalQ > 0 ? `${totalQ} soal` : '<span style="color:var(--red);">0 soal</span>'} · mulai ${esc(formatJam(e.start_time) || '-')} · ${e.duration_minutes} menit</div>
               <div class="sched-item-foot">
                 ${e.is_active ? `<span class="tag-mono">${esc(e.token)}</span>` : `<span class="cell-sub">${isPast ? 'Dinonaktifkan otomatis' : 'Token belum aktif'}</span>`}
                 <div class="cell-actions">
                   ${!e.is_active && !isPast ? `<button class="btn btn-xs ${totalQ > 0 ? 'btn-primary' : 'btn-outline'}" onclick="activateExam(${e.id}, ${totalQ})">${cbtIcon('play')}${totalQ > 0 ? 'Aktifkan' : 'Aktifkan (0 soal)'}</button>` : ''}
                   ${e.is_active ? `<button class="btn btn-xs btn-danger-outline" onclick="deactivateExam(${e.id}, '${escJs(safeSubject)}')" title="Token mati; siswa yang sedang mengerjakan tetap sampai waktunya habis">${cbtIcon('x')}Matikan</button>` : ''}
+                  ${(e.session_name === 'Sesi Susulan' || /^susulan\b/i.test(e.subject || '') || e.allowed_student_ids) ? `<button class="btn btn-xs btn-outline" onclick="openEditSusulanStudentsModal(${e.id})" title="Tandai siapa saja siswa yang boleh ikut ujian ini">Tandai peserta</button>` : ''}
                   ${totalQ > 0 ? `<button class="btn btn-xs btn-soft" onclick="createSusulanFromExam(${e.id}, '${escJs(safeSubject)}', '${escJs(e.class_target || 'Semua Kelas')}')" title="Buat jadwal Sesi Susulan hari ini dengan menyalin seluruh soal otomatis">Buat susulan</button>` : ''}
                   <button class="btn btn-xs btn-danger-outline" onclick="unscheduleExam(${e.id}, '${escJs(safeSubject + ' — ' + (e.title || ''))}')" title="Paket kembali ke Bank soal masuk; soal tidak dihapus">${cbtIcon('x')}Batalkan</button>
                 </div>
@@ -2831,22 +2860,133 @@
       cbtAlert(notes.join('\n'), data.emptyExams && data.emptyExams.length ? undefined : 'success');
     }
 
-    async function createSusulanFromExam(sourceId, subject, classTarget) {
-      const ok = await cbtConfirm({
-        title: `Buat Sesi Susulan: ${subject}?`,
-        message: `Sistem akan membuat jadwal baru "Sesi Susulan" untuk hari ini (${classTarget || 'Semua Kelas'}), menyalin seluruh soal dari ${subject}, dan langsung mengaktifkannya.\n\nNilai siswa pada jadwal lama tetap aman. Beberapa mapel susulan bisa aktif bersamaan dan siswa tinggal memilih mapel susulannya di layar biodata.`,
-        confirmText: 'Ya, buat & aktifkan susulan'
+    let susulanModalState = { mode: 'create', examId: null, subject: '', classTarget: '', picked: new Set() };
+
+    function openSusulanModal(opts) {
+      susulanModalState = {
+        mode: opts.mode || 'create',
+        examId: opts.examId,
+        subject: opts.subject || '',
+        classTarget: opts.classTarget || 'Semua Kelas',
+        picked: new Set((opts.initialIds || []).map(Number).filter(n => n > 0))
+      };
+      document.getElementById('susulanModalTitle').textContent = susulanModalState.mode === 'edit'
+        ? `Tandai Peserta Susulan: ${susulanModalState.subject}`
+        : `Buat Sesi Susulan: ${susulanModalState.subject}`;
+      document.getElementById('susulanModalSub').textContent = susulanModalState.mode === 'edit'
+        ? 'Centang siswa yang diizinkan masuk ke jadwal susulan ini. Siswa lain tidak dapat masuk walaupun mengetahui tokennya.'
+        : `Soal dari ${susulanModalState.subject} (${susulanModalState.classTarget}) akan disalin otomatis ke Sesi Susulan hari ini. Centang siswa yang boleh ikut susulan.`;
+      document.getElementById('btnSubmitSusulan').textContent = susulanModalState.mode === 'edit'
+        ? 'Simpan peserta susulan'
+        : 'Buat & aktifkan susulan';
+      const searchEl = document.getElementById('susulanSearch');
+      if (searchEl) searchEl.value = '';
+      const clsSel = document.getElementById('susulanClassFilter');
+      const allSt = (currentOverview && currentOverview.students) || [];
+      const classes = [...new Set(allSt.map(s => s.class_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+      if (clsSel) {
+        clsSel.innerHTML = '<option value="ALL">Semua kelas</option>' + classes.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+        // Jika target hanya 1 kelas persis, langsung arahkan filter ke kelas tersebut
+        const targets = String(susulanModalState.classTarget || '').split(',').map(x => x.trim()).filter(Boolean);
+        clsSel.value = (targets.length === 1 && classes.includes(targets[0])) ? targets[0] : 'ALL';
+      }
+      renderSusulanStudentList();
+      document.getElementById('modalSusulan').style.display = 'flex';
+    }
+
+    function closeSusulanModal() {
+      const m = document.getElementById('modalSusulan');
+      if (m) m.style.display = 'none';
+    }
+
+    function susulanVisibleStudents() {
+      const allSt = (currentOverview && currentOverview.students) || [];
+      const clsVal = (document.getElementById('susulanClassFilter') || {}).value || 'ALL';
+      const q = String((document.getElementById('susulanSearch') || {}).value || '').trim().toLowerCase();
+      const words = q ? q.split(/\s+/).filter(Boolean) : [];
+      return allSt.filter(s => {
+        if (clsVal !== 'ALL' && s.class_name !== clsVal) return false;
+        if (!words.length) return true;
+        const hay = `${s.full_name || ''} ${s.exam_number || ''} ${s.class_name || ''} ${s.room || ''}`.toLowerCase();
+        return words.every(w => hay.includes(w));
+      }).sort((a, b) => {
+        const pa = susulanModalState.picked.has(Number(a.id)) ? 0 : 1;
+        const pb = susulanModalState.picked.has(Number(b.id)) ? 0 : 1;
+        return pa - pb || String(a.class_name || '').localeCompare(String(b.class_name || ''), 'id', { numeric: true }) || String(a.full_name || '').localeCompare(String(b.full_name || ''), 'id');
       });
-      if (!ok) return;
-      const res = await fetch(`/api/operator/exams/${sourceId}/create-susulan`, {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ activate_now: true })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return cbtAlert(data.error || 'Gagal membuat sesi susulan.', 'error');
-      cbtAlert(data.message || 'Sesi susulan berhasil dibuat dan diaktifkan.', 'success');
-      loadOverview();
+    }
+
+    function toggleSusulanStudent(studentId, checked) {
+      const id = Number(studentId);
+      if (checked) susulanModalState.picked.add(id);
+      else susulanModalState.picked.delete(id);
+      renderSusulanStudentList();
+    }
+
+    function susulanSelectVisible(selectAll) {
+      if (!selectAll) {
+        susulanModalState.picked.clear();
+      } else {
+        susulanVisibleStudents().forEach(s => susulanModalState.picked.add(Number(s.id)));
+      }
+      renderSusulanStudentList();
+    }
+
+    function renderSusulanStudentList() {
+      const list = susulanVisibleStudents();
+      const countEl = document.getElementById('susulanPickedCount');
+      if (countEl) countEl.textContent = `${susulanModalState.picked.size} siswa ditandai untuk susulan`;
+      const box = document.getElementById('susulanStudentList');
+      if (!box) return;
+      if (!list.length) {
+        box.innerHTML = '<div class="text-muted" style="padding:12px;">Tidak ada siswa yang cocok dengan filter.</div>';
+        return;
+      }
+      box.innerHTML = list.map(s => {
+        const on = susulanModalState.picked.has(Number(s.id));
+        return `<label class="print-pick-item${on ? ' is-on' : ''}">
+          <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleSusulanStudent(${s.id}, this.checked)">
+          <span><b>${esc(s.full_name)}</b><small>${esc(s.class_name || '-')} · ${esc(s.exam_number || '')}</small></span>
+        </label>`;
+      }).join('');
+    }
+
+    function createSusulanFromExam(sourceId, subject, classTarget) {
+      openSusulanModal({ mode: 'create', examId: sourceId, subject, classTarget, initialIds: [] });
+    }
+
+    function openEditSusulanStudentsModal(examId) {
+      const ex = ((currentOverview && currentOverview.exams) || []).find(e => e.id === Number(examId));
+      if (!ex) return;
+      let ids = [];
+      try { const a = JSON.parse(ex.allowed_student_ids || '[]'); if (Array.isArray(a)) ids = a; } catch {}
+      openSusulanModal({ mode: 'edit', examId: ex.id, subject: ex.subject, classTarget: ex.class_target, initialIds: ids });
+    }
+
+    async function submitSusulanModal() {
+      const ids = [...susulanModalState.picked];
+      const btn = document.getElementById('btnSubmitSusulan');
+      if (btn) btn.disabled = true;
+      try {
+        const url = susulanModalState.mode === 'edit'
+          ? `/api/operator/exams/${susulanModalState.examId}/allowed-students`
+          : `/api/operator/exams/${susulanModalState.examId}/create-susulan`;
+        const body = susulanModalState.mode === 'edit'
+          ? { student_ids: ids }
+          : { activate_now: true, allowed_student_ids: ids };
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(body)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) return cbtAlert(data.error || 'Gagal menyimpan sesi susulan.', 'error');
+        closeSusulanModal();
+        cbtAlert(data.message || 'Sesi susulan berhasil disimpan.', 'success');
+        loadOverview();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function activateExam(id, totalQ) {

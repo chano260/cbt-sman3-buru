@@ -219,7 +219,9 @@ function initDb(dbPath = DEFAULT_DB_PATH) {
     "ALTER TABLE exam_sessions ADD COLUMN deadline_at TEXT",
     "ALTER TABLE exam_sessions ADD COLUMN finish_reason TEXT",
     // Waktu ujian diaktifkan: ujian yang diaktifkan setelah jam token mati otomatis tidak ikut dimatikan
-    "ALTER TABLE exams ADD COLUMN activated_at TEXT"
+    "ALTER TABLE exams ADD COLUMN activated_at TEXT",
+    // Daftar ID siswa khusus yang diizinkan masuk (JSON array, mis. untuk Sesi Susulan)
+    "ALTER TABLE exams ADD COLUMN allowed_student_ids TEXT"
   ];
   for (const sql of safeAlter) {
     try { db.exec(sql); } catch {}

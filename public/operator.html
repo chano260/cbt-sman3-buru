@@ -575,6 +575,7 @@
         <div class="card">
           <div class="card-header">
             <div class="card-title">Buat jadwal ujian</div>
+            <button type="button" class="btn btn-sm btn-primary" onclick="openQuickSusulanModal()">+ Buat Sesi Susulan</button>
           </div>
           <div class="form-grid">
             <div class="form-group span-2">
@@ -989,6 +990,10 @@
           <p class="card-sub" id="susulanModalSub" style="margin-top:4px;">Centang siswa yang boleh mengikuti susulan ini. Siswa lain tidak akan bisa masuk walaupun tahu tokennya.</p>
         </div>
         <button class="btn btn-sm btn-ghost" onclick="closeSusulanModal()" aria-label="Tutup"><svg class="icon"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="form-group" id="susulanSourceExamGroup" style="display:none;margin-bottom:10px;">
+        <label for="susulanSourceExamSelect">Pilih mata pelajaran / paket soal susulan</label>
+        <select id="susulanSourceExamSelect" class="input input-sm" onchange="onSusulanSourceExamChange()"></select>
       </div>
       <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap;">
         <input id="susulanSearch" class="input input-sm" style="flex:1;min-width:180px;" type="search" autocomplete="off" placeholder="Cari nama / no. peserta / kelas..." oninput="renderSusulanStudentList()">
@@ -2870,12 +2875,32 @@
         classTarget: opts.classTarget || 'Semua Kelas',
         picked: new Set((opts.initialIds || []).map(Number).filter(n => n > 0))
       };
+      const srcGroup = document.getElementById('susulanSourceExamGroup');
+      const srcSel = document.getElementById('susulanSourceExamSelect');
+      if (srcGroup && srcSel) {
+        if (opts.pickSource) {
+          const examsWithQ = ((currentOverview && currentOverview.exams) || [])
+            .filter(e => Number(e.total_questions || 0) > 0)
+            .sort((a, b) => String(b.exam_date || '').localeCompare(String(a.exam_date || '')) || String(a.subject || '').localeCompare(String(b.subject || ''), 'id'));
+          srcSel.innerHTML = examsWithQ.map(e =>
+            `<option value="${e.id}">${esc(e.subject)} (${esc(e.class_target || 'Semua Kelas')} · ${esc(e.exam_date || 'Bank soal')} · ${e.total_questions} soal)</option>`
+          ).join('');
+          srcGroup.style.display = '';
+          if (examsWithQ.length) {
+            susulanModalState.examId = examsWithQ[0].id;
+            susulanModalState.subject = examsWithQ[0].subject;
+            susulanModalState.classTarget = examsWithQ[0].class_target || 'Semua Kelas';
+          }
+        } else {
+          srcGroup.style.display = 'none';
+        }
+      }
       document.getElementById('susulanModalTitle').textContent = susulanModalState.mode === 'edit'
         ? `Tandai Peserta Susulan: ${susulanModalState.subject}`
-        : `Buat Sesi Susulan: ${susulanModalState.subject}`;
+        : (opts.pickSource ? 'Buat Sesi Susulan & Tandai Peserta' : `Buat Sesi Susulan: ${susulanModalState.subject}`);
       document.getElementById('susulanModalSub').textContent = susulanModalState.mode === 'edit'
         ? 'Centang siswa yang diizinkan masuk ke jadwal susulan ini. Siswa lain tidak dapat masuk walaupun mengetahui tokennya.'
-        : `Soal dari ${susulanModalState.subject} (${susulanModalState.classTarget}) akan disalin otomatis ke Sesi Susulan hari ini. Centang siswa yang boleh ikut susulan.`;
+        : 'Seluruh soal dari mapel yang dipilih akan disalin otomatis ke Sesi Susulan hari ini. Centang siswa yang boleh ikut susulan.';
       document.getElementById('btnSubmitSusulan').textContent = susulanModalState.mode === 'edit'
         ? 'Simpan peserta susulan'
         : 'Buat & aktifkan susulan';
@@ -2892,6 +2917,22 @@
       }
       renderSusulanStudentList();
       document.getElementById('modalSusulan').style.display = 'flex';
+    }
+
+    function onSusulanSourceExamChange() {
+      const srcSel = document.getElementById('susulanSourceExamSelect');
+      if (!srcSel) return;
+      const ex = ((currentOverview && currentOverview.exams) || []).find(e => e.id === Number(srcSel.value));
+      if (!ex) return;
+      susulanModalState.examId = ex.id;
+      susulanModalState.subject = ex.subject;
+      susulanModalState.classTarget = ex.class_target || 'Semua Kelas';
+    }
+
+    function openQuickSusulanModal() {
+      const examsWithQ = ((currentOverview && currentOverview.exams) || []).filter(e => Number(e.total_questions || 0) > 0);
+      if (!examsWithQ.length) return cbtAlert('Belum ada paket ujian yang memiliki soal untuk dibuat susulan.');
+      openSusulanModal({ mode: 'create', pickSource: true, initialIds: [] });
     }
 
     function closeSusulanModal() {

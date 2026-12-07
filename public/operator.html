@@ -1523,6 +1523,7 @@
                 <div class="cell-actions">
                   ${!e.is_active && !isPast ? `<button class="btn btn-xs ${totalQ > 0 ? 'btn-primary' : 'btn-outline'}" onclick="activateExam(${e.id}, ${totalQ})">${cbtIcon('play')}${totalQ > 0 ? 'Aktifkan' : 'Aktifkan (0 soal)'}</button>` : ''}
                   ${e.is_active ? `<button class="btn btn-xs btn-danger-outline" onclick="deactivateExam(${e.id}, '${escJs(safeSubject)}')" title="Token mati; siswa yang sedang mengerjakan tetap sampai waktunya habis">${cbtIcon('x')}Matikan</button>` : ''}
+                  ${totalQ > 0 ? `<button class="btn btn-xs btn-soft" onclick="createSusulanFromExam(${e.id}, '${escJs(safeSubject)}', '${escJs(e.class_target || 'Semua Kelas')}')" title="Buat jadwal Sesi Susulan hari ini dengan menyalin seluruh soal otomatis">Buat susulan</button>` : ''}
                   <button class="btn btn-xs btn-danger-outline" onclick="unscheduleExam(${e.id}, '${escJs(safeSubject + ' — ' + (e.title || ''))}')" title="Paket kembali ke Bank soal masuk; soal tidak dihapus">${cbtIcon('x')}Batalkan</button>
                 </div>
               </div>
@@ -1597,6 +1598,7 @@
           <td>
             <div class="cell-actions">
               ${totalQ > 0 ? `<button class="btn btn-xs btn-outline" onclick="openPreviewQuestionsModal(${e.id})">${cbtIcon('eye')}Lihat soal</button>` : ''}
+              ${totalQ > 0 ? `<button class="btn btn-xs btn-soft" onclick="createSusulanFromExam(${e.id}, '${escJs(safeSubject)}', '${escJs(safeTarget)}')" title="Buat jadwal Sesi Susulan hari ini dengan menyalin seluruh soal otomatis">Buat susulan</button>` : ''}
               ${totalQ === 0 ? `<button class="btn btn-xs btn-outline" onclick="openCopyQuestionsModal(${e.id}, '${escJs(safeSubject)}')">${cbtIcon('copy')}Salin soal</button>` : ''}
               <button class="btn btn-xs btn-outline" onclick="openUploadWordModal(${e.id}, '${escJs(safeSubject)}', '${escJs(safeTarget)}')">${cbtIcon('upload')}Unggah Word</button>
               ${!e.is_scheduled ? `<button class="btn btn-xs btn-primary" onclick="scheduleBank(${e.id})">${cbtIcon('calendar')}Jadwalkan</button>` : ''}
@@ -2827,6 +2829,24 @@
       if (data.autoCopiedQuestions > 0) notes.push(`${data.autoCopiedQuestions} butir soal disalin otomatis dari bank soal.`);
       if (data.emptyExams && data.emptyExams.length) notes.push(`Perhatian, masih 0 soal: ${data.emptyExams.join(', ')}.`);
       cbtAlert(notes.join('\n'), data.emptyExams && data.emptyExams.length ? undefined : 'success');
+    }
+
+    async function createSusulanFromExam(sourceId, subject, classTarget) {
+      const ok = await cbtConfirm({
+        title: `Buat Sesi Susulan: ${subject}?`,
+        message: `Sistem akan membuat jadwal baru "Sesi Susulan" untuk hari ini (${classTarget || 'Semua Kelas'}), menyalin seluruh soal dari ${subject}, dan langsung mengaktifkannya.\n\nNilai siswa pada jadwal lama tetap aman. Beberapa mapel susulan bisa aktif bersamaan dan siswa tinggal memilih mapel susulannya di layar biodata.`,
+        confirmText: 'Ya, buat & aktifkan susulan'
+      });
+      if (!ok) return;
+      const res = await fetch(`/api/operator/exams/${sourceId}/create-susulan`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ activate_now: true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return cbtAlert(data.error || 'Gagal membuat sesi susulan.', 'error');
+      cbtAlert(data.message || 'Sesi susulan berhasil dibuat dan diaktifkan.', 'success');
+      loadOverview();
     }
 
     async function activateExam(id, totalQ) {

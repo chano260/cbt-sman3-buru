@@ -1816,6 +1816,69 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     res.json({ message: `Berhasil menyalin ${count} butir soal ke ${targetExam.subject}`, copiedCount: count });
   });
 
+  // Buat Sesi Susulan untuk hari ini dari paket ujian lama/yang sudah ada:
+  // menyalin semua soal otomatis, menandai is_elective = 1 agar beberapa mapel susulan bisa aktif bersamaan
+  // tanpa saling mematikan, serta membiarkan nilai siswa di paket lama tetap utuh.
+  app.post('/api/operator/exams/:sourceId/create-susulan', requireStaffAuth(['operator']), (req, res) => {
+    const sourceId = Number(req.params.sourceId);
+    const source = db.prepare('SELECT * FROM exams WHERE id = ?').get(sourceId);
+    if (!source) return res.status(404).json({ error: 'Paket ujian sumber tidak ditemukan.' });
+
+    const body = req.body || {};
+    const examDate = String(body.exam_date || schoolToday()).trim();
+    const sessionName = String(body.session_name || 'Sesi Susulan').trim() || 'Sesi Susulan';
+    const classTarget = String(body.class_target || source.class_target || 'Semua Kelas').trim();
+    const durationMin = Number(body.duration_minutes) || Number(source.duration_minutes) || 90;
+    const activateNow = body.activate_now === undefined ? true : Boolean(body.activate_now);
+    const subject = /^susulan\b/i.test(String(source.subject || '').trim())
+      ? String(source.subject).trim()
+      : `Susulan ${source.subject}`;
+    const title = /^susulan\b/i.test(String(source.title || '').trim())
+      ? String(source.title).trim()
+      : `Susulan - ${source.title || source.subject}`;
+    const token = generateRandomToken();
+    const nowIso = new Date().toISOString();
+
+    let newExamId = 0;
+    let copiedCount = 0;
+    db.transaction(() => {
+      const info = db.prepare(`
+        INSERT INTO exams (title, subject, class_target, exam_date, start_time, session_name, duration_minutes, token, token_updated_at, shuffle_questions, is_active, activated_at, teacher_id, is_scheduled, is_elective)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+      `).run(
+        title,
+        subject,
+        classTarget,
+        examDate,
+        sessionName,
+        durationMin,
+        token,
+        nowIso,
+        source.shuffle_questions ? 1 : 0,
+        activateNow ? 1 : 0,
+        activateNow ? nowIso : null,
+        source.teacher_id || null
+      );
+      newExamId = Number(info.lastInsertRowid);
+      copiedCount = copyQuestions(db, source.id, newExamId);
+    })();
+    invalidateQuestionsCache(newExamId);
+
+    res.json({
+      ok: true,
+      id: newExamId,
+      subject,
+      title,
+      class_target: classTarget,
+      exam_date: examDate,
+      session_name: sessionName,
+      token,
+      is_active: activateNow ? 1 : 0,
+      copiedCount,
+      message: `Jadwal ${subject} (${sessionName} · ${examDate}) berhasil dibuat dengan ${copiedCount} soal. Token: ${token}.`
+    });
+  });
+
   app.delete('/api/operator/exams/:id', requireStaffAuth(['operator']), (req, res) => {
     const examId = Number(req.params.id);
     const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(examId);

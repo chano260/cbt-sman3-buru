@@ -284,3 +284,40 @@ test('rekap nilai akhir: tersembunyi secara bawaan dan tampil per tingkat kelas 
   assert.equal(finShown.data.final_scores[1].subject, exam.subject);
   assert.ok(finShown.data.final_scores[1].score > 0);
 });
+
+test('sesi susulan: menyalin soal dari ujian lama ke Sesi Susulan hari ini dan bisa aktif bersamaan', async (t) => {
+  const { db, req, op, exam, students } = await setup(t);
+  const opHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'operator.html'), 'utf8');
+  assert.match(opHtml, /createSusulanFromExam/);
+
+  // Nonaktifkan ujian bawaan dan buat dua ujian lama dari tanggal lewat (2026-11-30)
+  db.prepare("UPDATE exams SET is_active = 0, exam_date = '2026-11-30' WHERE id = ?").run(exam.id);
+  const old2Id = Number(db.prepare(`
+    INSERT INTO exams (title, subject, class_target, exam_date, start_time, session_name, duration_minutes, token, is_active, is_scheduled)
+    VALUES ('PAS', 'Sejarah', 'XII IPA 1', '2026-11-30', '11:30 WIT', 'Sesi 3', 90, 'OLD02', 0, 1)
+  `).run().lastInsertRowid);
+  db.prepare(`
+    INSERT INTO questions (exam_id, number, type, question_text, option_a, option_b, option_c, option_d, option_e, answer_key)
+    VALUES (?, 1, 'PG', 'Proklamasi tahun?', '1945', '1946', '1947', '1948', '1949', 'A')
+  `).run(old2Id);
+
+  const s1 = await req('POST', `/api/operator/exams/${exam.id}/create-susulan`, {}, op);
+  assert.equal(s1.status, 200);
+  assert.equal(s1.data.ok, true);
+  assert.equal(s1.data.session_name, 'Sesi Susulan');
+  assert.equal(s1.data.is_active, 1);
+  assert.ok(s1.data.copiedCount > 0);
+
+  const s2 = await req('POST', `/api/operator/exams/${old2Id}/create-susulan`, {}, op);
+  assert.equal(s2.status, 200);
+  assert.equal(s2.data.copiedCount, 1);
+
+  // Keduanya tetap aktif bersamaan (is_elective = 1) sehingga siswa bisa memilih mapel susulannya di biodata
+  const st = students[0];
+  const login = await req('POST', '/api/ujian/login', {
+    exam_number: st.exam_number, password: st.password, allowElectivePick: true
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.data.needsElectiveChoice, true);
+  assert.equal(login.data.electiveChoices.length, 2);
+});

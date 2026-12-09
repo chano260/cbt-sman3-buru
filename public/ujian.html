@@ -426,6 +426,7 @@
         </p>
 
         <div id="finalScoresBox" style="display:none;margin-bottom:18px;text-align:left;"></div>
+        <div id="nextSusulanBox" style="display:none;margin-bottom:18px;text-align:left;"></div>
 
         <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 14px;font-size:12px;color:#78350f;margin-bottom:20px;text-align:left;line-height:1.55;">
           <b>Catatan Lembar Kertas:</b> Pastikan Lembar Jawaban Kertas untuk Soal Esai telah diberi Nama Lengkap dan Kelas, lalu serahkan kepada Pengawas Ruang sebelum meninggalkan kelas.
@@ -1457,9 +1458,66 @@
       });
       const data = await res.json();
       if (res.ok) {
-        showFinishedScreen(data.message, data.final_scores);
+        showFinishedScreen(data.message, data.final_scores, data.next_susulan_exams);
       } else {
         cbtAlert(data.error || 'Gagal menyelesaikan ujian. Periksa koneksi jaringan.');
+      }
+    }
+
+    function renderNextSusulanBox(nextExams) {
+      var box = document.getElementById('nextSusulanBox');
+      if (!box) return;
+      if (!Array.isArray(nextExams) || nextExams.length === 0) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      var btns = nextExams.map(function (ex) {
+        return '<button type="button" class="exambppp-btn-teal" style="width:100%;margin-top:8px;text-align:left;display:flex;justify-content:space-between;align-items:center;" onclick="continueToNextSusulan(' + ex.id + ')">' +
+          '<span>Lanjut: ' + esc(ex.subject) + '</span><span>&rarr;</span></button>';
+      }).join('');
+      box.innerHTML =
+        '<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:14px;">' +
+        '<div style="font-size:13.5px;font-weight:700;color:#1e3a8a;margin-bottom:4px;">Masih ada ' + nextExams.length + ' mata pelajaran susulan tersisa</div>' +
+        '<div style="font-size:12px;color:#1e40af;line-height:1.5;">Klik tombol di bawah ini untuk langsung lanjut ke ujian susulan berikutnya tanpa perlu login ulang:</div>' +
+        btns +
+        '</div>';
+      box.style.display = 'block';
+    }
+
+    async function continueToNextSusulan(nextExamId) {
+      try {
+        var res = await fetch('/api/ujian/continue-susulan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sessionId, examId: nextExamId })
+        });
+        var data = await res.json();
+        if (!res.ok) {
+          cbtAlert(data.error || 'Gagal membuka ujian susulan berikutnya.', 'warning');
+          return;
+        }
+        setStudentSession(data.sessionId, data.sessionToken);
+        if (data.exam) {
+          var subjEl = document.getElementById('confStudentSubject');
+          var sessEl = document.getElementById('confStudentSession');
+          var instTitle = document.getElementById('instSubtestTitle');
+          var instMeta = document.getElementById('instSubtestMeta');
+          if (subjEl) subjEl.textContent = data.exam.subject;
+          if (sessEl) sessEl.textContent = data.exam.session_name || 'Sesi Susulan';
+          if (instTitle) instTitle.textContent = data.exam.subject;
+          if (instMeta) instMeta.textContent = 'Durasi ' + (data.exam.duration_minutes || 90) + ' menit • ' + (data.exam.session_name || 'Sesi Susulan');
+        }
+        var chk = document.getElementById('chkAgreement');
+        if (chk) chk.checked = false;
+        var inpTok = document.getElementById('inpSubtestToken');
+        if (inpTok) inpTok.value = '';
+        var tokErr = document.getElementById('subtestTokenErr');
+        if (tokErr) tokErr.style.display = 'none';
+        toggleAgreeButton();
+        showScreen('screenInstructions');
+      } catch (err) {
+        cbtAlert('Gagal terhubung ke server CBT. Silakan coba lagi.');
       }
     }
 
@@ -1500,7 +1558,7 @@
       box.style.display = 'block';
     }
 
-    function showFinishedScreen(customMsg, finalScores) {
+    function showFinishedScreen(customMsg, finalScores, nextSusulanExams) {
       // Bunyi hanya saat ujian yang sedang dikerjakan berakhir (bukan saat membuka ulang ujian yang sudah selesai)
       const wasActive = examActive;
       examActive = false;
@@ -1512,6 +1570,7 @@
       }
       if (customMsg) document.getElementById('finishMsgText').textContent = customMsg;
       renderFinalScoresBox(finalScores);
+      renderNextSusulanBox(nextSusulanExams);
       showScreen('screenFinished');
       if (wasActive) finishSound.play(/habis/i.test(customMsg || '') ? TIMEUP_TEXT : FINISH_TEXT);
     }

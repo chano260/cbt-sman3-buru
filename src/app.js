@@ -1259,6 +1259,36 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     if (!st || !grades.includes(studentGradeOf(st.class_name))) return null;
     return getStudentAllFinalScores(studentId);
   }
+  function isSusulanExam(exam) {
+    if (!exam) return false;
+    return String(exam.session_name || '').trim().toLowerCase() === 'sesi susulan'
+      || /^susulan\b/i.test(String(exam.subject || '').trim())
+      || parseAllowedStudentIds(exam) !== null;
+  }
+  function remainingSusulanExamsForStudent(studentId) {
+    retireExams(db);
+    const student = db.prepare('SELECT * FROM students WHERE id = ?').get(studentId);
+    if (!student) return [];
+    const finishedIds = new Set(
+      db.prepare("SELECT exam_id FROM exam_sessions WHERE student_id = ? AND status = 'FINISHED'").all(studentId).map(r => r.exam_id)
+    );
+    return db.prepare('SELECT * FROM exams WHERE is_active = 1 ORDER BY subject ASC').all()
+      .filter(e => !finishedIds.has(e.id))
+      .filter(e => isSusulanExam(e))
+      .filter(e => {
+        const allowed = parseAllowedStudentIds(e);
+        if (allowed) return allowed.has(Number(student.id));
+        return classInTarget(student.class_name, e.class_target);
+      })
+      .filter(e => !entryBlockReason(e))
+      .map(e => ({
+        id: e.id,
+        subject: e.subject,
+        title: e.title,
+        session_name: e.session_name || 'Sesi Susulan',
+        duration_minutes: e.duration_minutes || 90
+      }));
+  }
   function antiCheatConfig() {
     const rawMin = getSetting('min_finish_minutes');
     const minFinishMinutes = rawMin !== null ? Math.max(0, parseInt(rawMin, 10) || 0) : Math.max(0, Number(defaultMinFinishMinutes) || 0);
@@ -3674,6 +3704,8 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
       const alreadyPayload = { status: 'FINISHED', finished_at: session.finished_at };
       const fsList = finalScoresPayloadForStudent(session.student_id);
       if (fsList) alreadyPayload.final_scores = fsList;
+      const nextSusulan = remainingSusulanExamsForStudent(session.student_id);
+      if (nextSusulan.length) alreadyPayload.next_susulan_exams = nextSusulan;
       return res.json(alreadyPayload);
     }
     if (session.status === 'LOCKED') {
@@ -3734,7 +3766,49 @@ function createApp(db, { backupDir = path.join(__dirname, '..', 'backups'), enfo
     };
     const fsList = finalScoresPayloadForStudent(session.student_id);
     if (fsList) finishPayload.final_scores = fsList;
+    const nextSusulan = remainingSusulanExamsForStudent(session.student_id);
+    if (nextSusulan.length) finishPayload.next_susulan_exams = nextSusulan;
     res.json(finishPayload);
+  });
+
+  // Lanjut ke mata pelajaran susulan berikutnya tanpa perlu login ulang (memakai token sesi yang baru selesai)
+  app.post('/api/ujian/continue-susulan', requireStudentSession, (req, res) => {
+    const prevSession = req.examSession;
+    if (prevSession.status !== 'FINISHED') {
+      return res.status(400).json({ error: 'Selesaikan dulu ujian yang sedang berjalan sebelum lanjut ke mapel susulan berikutnya.' });
+    }
+    const targetExamId = Number(req.body && req.body.examId);
+    const remaining = remainingSusulanExamsForStudent(prevSession.student_id);
+    const match = remaining.find(e => e.id === targetExamId) || (remaining.length === 1 && !targetExamId ? remaining[0] : null);
+    if (!match) {
+      return res.status(404).json({ error: 'Mata pelajaran susulan berikutnya tidak ditemukan atau sudah tidak aktif.' });
+    }
+    const student = db.prepare('SELECT * FROM students WHERE id = ?').get(prevSession.student_id);
+    const rawExam = db.prepare('SELECT * FROM exams WHERE id = ?').get(match.id);
+    if (!student || !rawExam) return res.status(404).json({ error: 'Data ujian susulan tidak ditemukan.' });
+    const activeExam = ensureFresh15MinToken(db, rawExam);
+
+    const opened = openStudentSession(student, activeExam, null, prevSession.device_info, 'Exambro Web');
+    if (opened.blocked) return res.status(403).json({ error: opened.blocked, code: 'ENTRY_CLOSED' });
+    if (opened.finished) return res.status(403).json({ error: 'Ujian susulan ini sudah selesai dikumpulkan.', status: 'FINISHED' });
+
+    const session = opened.session;
+    const timing = sessionTimingMetrics(session, activeExam, effectiveMinFinishSeconds(activeExam), lateThresholdMinutes());
+    res.json({
+      sessionId: session.id,
+      sessionToken: opened.sessionToken,
+      status: session.status,
+      need_token_reverify: session.need_token_reverify,
+      late_minutes: timing.late_minutes,
+      is_late_entry: timing.is_late_entry,
+      exam: {
+        id: activeExam.id,
+        title: activeExam.title,
+        subject: activeExam.subject,
+        session_name: activeExam.session_name || 'Sesi Susulan',
+        duration_minutes: activeExam.duration_minutes || 90
+      }
+    });
   });
 
   // Error upload (file terlalu besar, dsb.) dikembalikan sebagai JSON yang jelas, bukan halaman error 500

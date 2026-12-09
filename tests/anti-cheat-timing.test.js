@@ -340,4 +340,32 @@ test('sesi susulan: menyalin soal dari ujian lama ke Sesi Susulan hari ini dan b
   assert.equal(loginOtherAfter.status, 200);
   assert.equal(loginOtherAfter.data.electiveChoices.length, 1);
   assert.equal(loginOtherAfter.data.electiveChoices[0].id, s2.data.id);
+
+  // Uji lanjut susulan tanpa login ulang: stMarked menyelesaikan s1 -> finish mengembalikan s2 di next_susulan_exams -> continue-susulan langsung membuka sesi s2
+  db.prepare("DELETE FROM questions WHERE exam_id = ? AND type != 'PG'").run(s1.data.id);
+  const startS1 = await req('POST', '/api/ujian/login', {
+    exam_number: stMarked.exam_number, password: stMarked.password, token: s1.data.token, chosenExamId: s1.data.id
+  });
+  assert.equal(startS1.status, 200);
+  db.prepare('UPDATE exam_sessions SET started_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - 20 * 60 * 1000).toISOString(), startS1.data.sessionId);
+  const finS1 = await req('POST', '/api/ujian/finish', { sessionId: startS1.data.sessionId }, {
+    'X-Session-Token': startS1.data.sessionToken
+  });
+  assert.equal(finS1.status, 200);
+  assert.ok(Array.isArray(finS1.data.next_susulan_exams));
+  assert.equal(finS1.data.next_susulan_exams.length, 1);
+  assert.equal(finS1.data.next_susulan_exams[0].id, s2.data.id);
+
+  const cont = await req('POST', '/api/ujian/continue-susulan', { sessionId: startS1.data.sessionId, examId: s2.data.id }, {
+    'X-Session-Token': startS1.data.sessionToken
+  });
+  assert.equal(cont.status, 200);
+  assert.equal(cont.data.exam.id, s2.data.id);
+  assert.ok(cont.data.sessionToken);
+  assert.notEqual(cont.data.sessionId, startS1.data.sessionId);
+
+  const ujianHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'ujian.html'), 'utf8');
+  assert.match(ujianHtml, /continueToNextSusulan/);
+  assert.match(ujianHtml, /nextSusulanBox/);
 });
